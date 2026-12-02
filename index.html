@@ -395,6 +395,35 @@ function pruneTombstones(s, ttl = TOMBSTONE_TTL_MS) { const cutoff = Date.now() 
   for (const [id, i] of Object.entries(s.items)) { if (i.deleted.v && i.deleted.t < cutoff) continue; items[id] = i; }
   const hist = Object.fromEntries(Object.entries(s.history || {}).sort((a, b) => b[1].t - a[1].t).slice(0, HISTORY_CAP));
   return { v: 1, items, history: hist, settings: s.settings || {} }; }
+// A delete only sets a tombstone, which keeps the item's full ~382 B until the
+// TTL expires. That makes "remove some items" useless advice when the list is
+// already over the cap: deleting every item still leaves it unpublishable, so
+// the list can never sync again without waiting a month.
+// When the payload won't fit, drop tombstones oldest-first until it does. A
+// tombstone only exists to stop a long-offline device resurrecting a deleted
+// item; losing that is better than a list that can never sync.
+function fitToCap(s, cap = MAX_PLAINTEXT_BYTES) {
+  if (stateBytes(s) <= cap) return s;
+  const oldest = Object.entries(s.items)
+    .filter(([, i]) => i.deleted.v)
+    .sort((a, b) => a[1].deleted.t - b[1].deleted.t)
+    .map(([id]) => id);
+  const items = { ...s.items };
+  for (const id of oldest) {
+    delete items[id];
+    if (stateBytes({ ...s, items }) <= cap) break;
+  }
+  return { ...s, items };   // may still be over: live items alone can exceed it
+}
+// Roughly how many items the user has to remove, for an honest message.
+function itemsOverCap(s, cap = MAX_PLAINTEXT_BYTES) {
+  const over = stateBytes(s) - cap;
+  if (over <= 0) return 0;
+  const live = Object.values(s.items).filter((i) => !i.deleted.v).length;
+  if (!live) return 0;
+  const per = Math.max(1, Math.round((stateBytes(s) - stateBytes(EMPTY_STATE)) / Math.max(1, Object.keys(s.items).length)));
+  return Math.max(1, Math.ceil(over / per));
+}
 function recentNames(s, cap = 40) {
   return Object.values(s.history || {}).filter((e) => !e.hidden).sort((a, b) => b.t - a.t).slice(0, cap).map((e) => e.name); }
 // Forgetting a suggestion is a hidden-tombstone (LWW by t), so the "forget"
@@ -416,6 +445,7 @@ const statesEqual = (a, b) => canonical(a) === canonical(b);
 // What the list currently costs on the wire, so the UI can warn before a
 // publish starts failing instead of after.
 const stateBytes = (s) => new TextEncoder().encode(JSON.stringify(s)).length;
+const kb = (b) => Math.round(b / 1024);
 
 /* --- identity + encryption ------------------------------------------------ */
 function identityFrom(sk) { const pubkey = getPublicKey(sk);
@@ -489,7 +519,7 @@ class ListSync {
     this.state = next; this.dirty = true; this.opts.onState(this.state); this._persist(); this._schedule(); }
   _schedule(delay = 800) { clearTimeout(this.debounce); this.debounce = setTimeout(() => this._flush(), delay); this.opts.onStatus?.({ pending: true }); }
   async _flush() { if (this.publishing || !this.dirty) return; this.publishing = true; this.dirty = false;
-    this.state = pruneTombstones(this.state); const snapshot = this.state;
+    this.state = fitToCap(pruneTombstones(this.state)); const snapshot = this.state;
     try {
       const tmpl = { kind: LIST_KIND, created_at: Math.max(Math.floor(Date.now() / 1000), this.lastCreatedAt + 1),
         tags: [['d', this.dTag]], content: this.cipher.encrypt(snapshot) };
@@ -522,7 +552,7 @@ class ListSync {
 const store = (() => { let s = { screen: 'loading', items: [], status: { online: false, pending: false },
     showSave: false, canInstall: false, iosInstall: false, scanOpen: false, households: [], activeId: null, activeName: 'Pantry', sheetOpen: false,
     suggestions: [], toast: null, flashId: null, helpOpen: false, shareOpen: false,
-    sizeBytes: 0, recipesUrl: DEFAULT_RECIPES_URL };
+    sizeBytes: 0, itemsOver: 0, recipesUrl: DEFAULT_RECIPES_URL };
   const subs = new Set();
   return { get: () => s, set: (p) => { s = { ...s, ...p }; subs.forEach((f) => f(s)); }, sub: (f) => { subs.add(f); return () => subs.delete(f); } }; })();
 
@@ -580,9 +610,10 @@ async function adopt(skHex) {
   sync?.stop();
   sync = new ListSync({ secretKey: identity.sk, relays: DEFAULT_RELAYS, listName: LIST_NAME,
     onState: (st) => store.set({ items: visibleItems(st), suggestions: recentNames(st),
-      // Measure what _flush would actually encrypt, not the unpruned state,
-      // or the warning fires on tombstones that are about to be dropped.
-      sizeBytes: stateBytes(pruneTombstones(st)),
+      // Measure exactly what _flush will encrypt — pruned, then fitted — or the
+      // number on screen won't match the one that decides whether it publishes.
+      sizeBytes: stateBytes(fitToCap(pruneTombstones(st))),
+      itemsOver: itemsOverCap(fitToCap(pruneTombstones(st))),
       recipesUrl: safeExternalUrl(readSetting(st, RECIPES_URL_KEY)) }),
     onStatus: (patch) => store.set({ status: { ...store.get().status, ...patch } }) });
   await sync.start();
@@ -1036,14 +1067,14 @@ function ListView() {
       // `oversized` is the authoritative signal — a publish actually failed on
       // size. sizeBytes catches it before that first failed publish.
       const over = s.status.oversized || s.sizeBytes > MAX_PLAINTEXT_BYTES;
-      return (over || s.sizeBytes > MAX_PLAINTEXT_BYTES * 0.85) && html`
-      <div class=${'size-note' + (over ? ' over' : '')}>
-        ${over
-          ? html`This list is too full to sync — <b>${Math.round(s.sizeBytes / 1024)} KB</b> of a
-              ${Math.round(MAX_PLAINTEXT_BYTES / 1024)} KB limit. Remove some items and it’ll start saving again.`
-          : html`This list is getting full — <b>${Math.round(s.sizeBytes / 1024)} KB</b> of
-              ${Math.round(MAX_PLAINTEXT_BYTES / 1024)} KB. Clearing items you’ve got frees space.`}
-      </div>`;
+      if (!over && s.sizeBytes <= MAX_PLAINTEXT_BYTES * 0.85) return null;
+      // Keep each sentence on a single source line: htm trims whitespace around
+      // a newline inside a text run, which silently joins words across a break.
+      const n = s.itemsOver;
+      const msg = over
+        ? `This list is too full to sync — ${kb(s.sizeBytes)} KB of a ${kb(MAX_PLAINTEXT_BYTES)} KB limit. Remove about ${n} ${n === 1 ? 'item' : 'items'} and it’ll start saving again.`
+        : `This list is getting full — ${kb(s.sizeBytes)} KB of ${kb(MAX_PLAINTEXT_BYTES)} KB. Removing items you no longer need frees space.`;
+      return html`<div class=${'size-note' + (over ? ' over' : '')}>${msg}</div>`;
     })()}
 
     ${s.showSave && html`<div class="banner">
