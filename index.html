@@ -177,15 +177,9 @@
     color:var(--ink-soft); font-size:.8rem; line-height:1.45; }
   .size-note.over { border-color:var(--alert); color:var(--alert); }
   .size-note b { font-family:var(--font-mono); font-size:.78rem; }
-  .url-row { display:flex; gap:.5rem; margin:.6rem 0 0; }
-  .url-row input { flex:1; min-width:0; height:42px; padding:0 .7rem; font-size:.85rem;
-    border:2px solid var(--card-edge); border-radius:var(--r-sm); background:var(--card); }
-  /* .ghost alone is a borderless text button, which reads as nothing next to
-     an input — give this one the same outline as the other bordered controls. */
-  .url-row .ghost { height:42px; padding:0 .9rem; flex:0 0 auto; font-size:.85rem;
-    font-weight:600; color:var(--ink-soft); background:var(--card);
-    border:2px solid var(--card-edge); border-radius:var(--r-sm); }
-  .url-row .ghost:hover { border-color:var(--pen); color:var(--pen-ink); }
+  .toggle-row { display:flex; align-items:center; gap:.6rem; margin:.7rem 0 0;
+    font-size:.9rem; font-weight:600; cursor:pointer; }
+  .toggle-row input { width:22px; height:22px; flex:0 0 auto; accent-color:var(--pen); }
   .help-btn { width:38px; height:38px; border-radius:999px; background:var(--card); border:2px solid var(--card-edge);
     font-weight:700; font-size:1rem; color:var(--ink-soft); flex-shrink:0; }
   .help-btn:hover { border-color:var(--pen); color:var(--pen-ink); }
@@ -332,6 +326,12 @@ const TOMBSTONE_CAP = 40;
 // as unconfirmed and retrying. Without a bound, four hung sockets would leave
 // `publishing` true and wedge every later flush.
 const PUBLISH_ACK_MS = 5000;
+/* How long a refresh may wait on the relays before it gives up and leaves the
+ * live subscription to catch up. nostr-tools fires oneose only once every
+ * relay has sent EOSE, and querySync resolves through onclose, which needs
+ * every relay to reach EOSE or close — so without a bound, opening the app
+ * waits on the slowest or deadest relay exactly as publishing used to. */
+const REFRESH_MAX_WAIT_MS = 3000;
 
 /* --- IndexedDB (a cache; the shareable link is the real backup) ----------- */
 const DBN = 'shoppinglist';
@@ -530,11 +530,14 @@ class ListSync {
     const t = Date.now();
     if (t - (this._lastRefresh || 0) < 1500) return; // coalesce focus+visibility+pageshow
     this._lastRefresh = t;
-    this.opts.onStatus?.({ pending: true });
+    // Don't claim to be saving just because we are reading; `pending` means
+    // this device is holding changes the relays have not got.
+    this.opts.onStatus?.({ pending: this.dirty });
     this._subscribe();
     try {
       const evs = await this.pool.querySync(this.relays,
-        { kinds: [LIST_KIND], authors: [this.cipher.pubkey], '#d': [this.dTag] });
+        { kinds: [LIST_KIND], authors: [this.cipher.pubkey], '#d': [this.dTag] },
+        { maxWait: REFRESH_MAX_WAIT_MS });
       for (const ev of evs) this._onRemote(ev);
       this.opts.onStatus?.({ online: true, pending: this.dirty });
     } catch { /* offline — the live subscription will catch up when back */ }
@@ -542,7 +545,14 @@ class ListSync {
   _subscribe() { this.sub?.close();
     this.sub = this.pool.subscribeMany(this.relays,
       [{ kinds: [LIST_KIND], authors: [this.cipher.pubkey], '#d': [this.dTag] }],
-      { onevent: (ev) => this._onRemote(ev), oneose: () => this.opts.onStatus?.({ online: true }) }); }
+      { /* An event from any relay already proves we are talking to the
+         * network, and it arrives from the fastest one. Waiting for oneose
+         * to say so means waiting for the slowest, and _onRemote returns
+         * early for an event we have seen before — which is the usual case
+         * on reopening — so the status would not be set there either. */
+        onevent: (ev) => { this.opts.onStatus?.({ online: true }); this._onRemote(ev); },
+        oneose: () => this.opts.onStatus?.({ online: true }),
+        maxWait: REFRESH_MAX_WAIT_MS }); }
   _onRemote(ev) { if (this.seen.has(ev.id)) return; this.seen.add(ev.id);
     let incoming; try { incoming = this.cipher.decrypt(ev.content); } catch { return; }
     if (ev.created_at > this.lastCreatedAt) this.lastCreatedAt = ev.created_at; observe(ev.created_at * 1000);
@@ -605,7 +615,8 @@ class ListSync {
 const store = (() => { let s = { screen: 'loading', items: [], status: { online: false, pending: false },
     showSave: false, canInstall: false, iosInstall: false, scanOpen: false, households: [], activeId: null, activeName: 'Pantry', sheetOpen: false,
     suggestions: [], toast: null, flashId: null, helpOpen: false, shareOpen: false,
-    sizeBytes: 0, itemsOver: 0, recipesUrl: DEFAULT_RECIPES_URL, recipesKey: null };
+    sizeBytes: 0, itemsOver: 0, recipesUrl: DEFAULT_RECIPES_URL, recipesKey: null,
+    showRecipe: true };
   const subs = new Set();
   return { get: () => s, set: (p) => { s = { ...s, ...p }; subs.forEach((f) => f(s)); }, sub: (f) => { subs.add(f); return () => subs.delete(f); } }; })();
 
@@ -629,6 +640,7 @@ const isIOSDevice = () => /iphone|ipad|ipod/i.test(navigator.userAgent)
   || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 async function setupInstall() {
   installDismissed = (await getMeta('installDismissed')) === true;
+  store.set({ showRecipe: (await getMeta('hideRecipeLink')) !== true });
   installInit = true;
   if (installDismissed) { store.set({ canInstall: false, iosInstall: false }); return; }
   const standalone = navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
@@ -745,9 +757,7 @@ const actions = {
   openSheet: () => store.set({ sheetOpen: true }),
   closeSheet: () => store.set({ sheetOpen: false }),
   openHelp: () => store.set({ helpOpen: true }),
-  // Validate before storing as well as before rendering, so a bad value never
-  // reaches the other devices in the first place.
-  setRecipesUrl: (raw) => sync?.mutate((st, c) => setSetting(st, c, RECIPES_URL_KEY, safeExternalUrl(raw))),
+  setShowRecipe: (on) => { store.set({ showRecipe: on }); setMeta('hideRecipeLink', !on); },
   closeHelp: () => store.set({ helpOpen: false }),
   switchTo,
   createList: async () => {
@@ -981,29 +991,25 @@ function Help() {
       </div>
       <div class="help-section">
         <h3>Recipes</h3>
-        <p>The <b>Recipe ↗</b> link at the top opens your recipes in a new tab. If they
-          ever move, change the address here — everyone on this list picks it up.</p>
-        <${RecipesUrlField} />
+        <p>The <b>Recipe ↗</b> link at the top opens your recipes in a new tab. Turn it
+          off if you don’t use them — this only changes your own device.</p>
+        <${RecipeLinkToggle} />
       </div>
       <p class="help-credit">Vibed with 🧡 by <a href="https://primal.net/p/nprofile1qqs2qv26p0uq54mrujna2th52t9pz0c5pkk3h4r5k3jslmltgw08xhqkrvc2j" target="_blank" rel="noopener noreferrer">Callum</a></p>
     </div>
   </div>`;
 }
 
-// Lets the recipes address be changed without a release. Validated on the way
-// in as well as on the way out, so a bad value never reaches other devices.
-function RecipesUrlField() {
+/* Per device, not per household: one person wanting the link is no reason to
+ * put it on everybody's screen, and it is a view preference rather than
+ * anything about the list, so it costs the synced payload nothing. */
+function RecipeLinkToggle() {
   const s = useStore();
-  const [draft, setDraft] = useState(s.recipesUrl);
-  const [saved, setSaved] = useState(false);
-  useEffect(() => { setDraft(s.recipesUrl); }, [s.recipesUrl]);
-  const commit = (e) => { e.preventDefault();
-    actions.setRecipesUrl(draft); setSaved(true); setTimeout(() => setSaved(false), 1800); };
-  return html`<form class="url-row" onSubmit=${commit}>
-    <input type="url" inputmode="url" value=${draft} aria-label="Recipes address"
-      placeholder=${DEFAULT_RECIPES_URL} onInput=${(e) => setDraft(e.target.value)} />
-    <button class="ghost" type="submit">${saved ? 'Saved' : 'Save'}</button>
-  </form>`;
+  return html`<label class="toggle-row">
+    <input type="checkbox" checked=${s.showRecipe}
+      onChange=${(e) => actions.setShowRecipe(e.target.checked)} />
+    <span>Show the Recipe link</span>
+  </label>`;
 }
 
 function ItemRow({ item, flash }) {
@@ -1114,8 +1120,9 @@ function ListView() {
           ${(s.households.find((h) => h.id === s.activeId) || {}).saved === false
             && html`<span class="nb-dot" title="Not saved yet — share or copy the link so you don't lose it"></span>`}
           <span class="chev">▼</span></button>
-        <a class="xlink" href=${withHouseholdKey(s.recipesUrl, s.recipesKey)} target="_blank" rel="noopener noreferrer"
-          aria-label="Open Recipes in a new tab">Recipe <span aria-hidden="true">↗</span></a>
+        ${s.showRecipe && html`<a class="xlink"
+          href=${withHouseholdKey(s.recipesUrl, s.recipesKey)} target="_blank" rel="noopener noreferrer"
+          aria-label="Open Recipes in a new tab">Recipe <span aria-hidden="true">↗</span></a>`}
       </div>
       <div class="bar-right">
         <button class="help-btn" onClick=${actions.openHelp} aria-label="Help and how it works">?</button>
