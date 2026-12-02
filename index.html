@@ -328,6 +328,10 @@ const TOMBSTONE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 // the most recent few dozen cover any realistic sync gap — and this bounds
 // the payload, which age alone does not.
 const TOMBSTONE_CAP = 40;
+// How long to wait for the first relay to confirm before treating the publish
+// as unconfirmed and retrying. Without a bound, four hung sockets would leave
+// `publishing` true and wedge every later flush.
+const PUBLISH_ACK_MS = 5000;
 
 /* --- IndexedDB (a cache; the shareable link is the real backup) ----------- */
 const DBN = 'shoppinglist';
@@ -556,8 +560,25 @@ class ListSync {
       const tmpl = { kind: LIST_KIND, created_at: Math.max(Math.floor(Date.now() / 1000), this.lastCreatedAt + 1),
         tags: [['d', this.dTag]], content: this.cipher.encrypt(snapshot) };
       const signed = finalizeEvent(tmpl, this.sk); this.seen.add(signed.id);
-      const results = await Promise.allSettled(this.pool.publish(this.relays, signed));
-      if (!results.some((r) => r.status === 'fulfilled')) throw new Error('all relays rejected');
+      /* One relay holding the event is saved; the other three are redundancy,
+       * not a condition. allSettled waited for every one of them, so the slowest
+       * decided when the app said "up to date" — and a relay that is down does
+       * not answer quickly, it answers after its own timeout. That is where the
+       * seven or eight seconds came from, not from the list or the crypto.
+       *
+       * Promise.any still rejects only when all four reject, so a genuine total
+       * failure is caught exactly as before. The laggards carry on in the
+       * background; their rejections are absorbed so they raise nothing. */
+      const pubs = this.pool.publish(this.relays, signed);
+      pubs.forEach((p) => p.catch(() => {}));
+      let ackTimer;
+      try {
+        await Promise.race([
+          Promise.any(pubs).catch(() => { throw new Error('all relays rejected'); }),
+          new Promise((_, rej) => { ackTimer = setTimeout(
+            () => rej(new Error('no relay confirmed in time')), PUBLISH_ACK_MS); }),
+        ]);
+      } finally { clearTimeout(ackTimer); }
       this.lastCreatedAt = signed.created_at; this.retryDelay = 2000;
       this.opts.onStatus?.({ online: true, pending: this.dirty, lastSyncedAt: Date.now(), error: undefined, oversized: false }); this._persist();
     } catch (e) {
@@ -646,12 +667,16 @@ async function adopt(skHex) {
   await requestPersistence();
   sync?.stop();
   sync = new ListSync({ secretKey: identity.sk, relays: DEFAULT_RELAYS, listName: LIST_NAME,
-    onState: (st) => store.set({ items: visibleItems(st), suggestions: recentNames(st),
+    onState: (st) => {
       // Measure exactly what _flush will encrypt — pruned, then fitted — or the
       // number on screen won't match the one that decides whether it publishes.
-      sizeBytes: stateBytes(fitToCap(pruneTombstones(st))),
-      itemsOver: itemsOverCap(fitToCap(pruneTombstones(st))),
-      recipesUrl: safeExternalUrl(readSetting(st, RECIPES_URL_KEY)) }),
+      // Computed once: this runs on every edit and every remote event, and
+      // prune+fit is the most expensive thing in the handler.
+      const publishable = fitToCap(pruneTombstones(st));
+      store.set({ items: visibleItems(st), suggestions: recentNames(st),
+        sizeBytes: stateBytes(publishable), itemsOver: itemsOverCap(publishable),
+        recipesUrl: safeExternalUrl(readSetting(st, RECIPES_URL_KEY)) });
+    },
     onStatus: (patch) => store.set({ status: { ...store.get().status, ...patch } }) });
   await sync.start();
 }
