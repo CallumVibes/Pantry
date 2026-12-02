@@ -47,12 +47,21 @@ check('carries rel="noopener noreferrer"', () => {
   assert.ok(rel[1].includes('noreferrer'), 'rel is missing noreferrer');
 });
 
-check('href is bound to the validated value', () => {
-  const href = anchor[0].match(/href=\$\{([^}]*)\}/);
-  assert.ok(href, 'href is not a bound expression');
-  assert.equal(href[1].trim(), 's.recipesUrl',
-    `href is ${href[1].trim()}; it must be the store value, which is the only `
-    + 'place safeExternalUrl is applied');
+check('href is built from the validated value, never a raw one', () => {
+  const href = anchor[0].match(/href=\$\{(withHouseholdKey\([^)]*\))\}/);
+  assert.ok(href, 'href is not withHouseholdKey(...) over the store value');
+  assert.match(href[1], /s\.recipesUrl/,
+    'href must come from the store value, the only place safeExternalUrl is applied');
+  assert.ok(!/readSetting/.test(href[1]), 'href reads the synced setting directly');
+});
+
+check('withHouseholdKey only ever decorates an already-valid URL', () => {
+  // It takes the validated address and adds #k=; it must not be a second,
+  // laxer path to an href.
+  const fn = src.slice(src.indexOf('function withHouseholdKey'));
+  const body = fn.slice(0, fn.indexOf('\nfunction '));
+  assert.match(body, /new URL\(url\)/, 'it should parse, not string-concatenate');
+  assert.match(body, /catch \{ return url; \}/, 'a parse failure must fall back, not throw');
 });
 
 console.log('\nthe raw setting never reaches the markup');

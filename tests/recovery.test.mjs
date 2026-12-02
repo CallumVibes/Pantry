@@ -22,7 +22,7 @@ const stub = 'const getPublicKey=()=>new Uint8Array(32),nip44v2={utils:{}},'
   + 'utf8ToBytes=()=>new Uint8Array(),generateSecretKey=()=>new Uint8Array(32),finalizeEvent=()=>({});\n';
 const app = new Function(`${stub}${logic}\nreturn { EMPTY_STATE, addItem, removeItem, setChecked,
   pruneTombstones, fitToCap, stateBytes, itemsOverCap, visibleItems, MAX_PLAINTEXT_BYTES,
-  TOMBSTONE_TTL_MS };`)();
+  TOMBSTONE_TTL_MS, TOMBSTONE_CAP, rememberName };`)();
 const { EMPTY_STATE, addItem, removeItem, pruneTombstones, fitToCap, stateBytes,
   itemsOverCap, visibleItems, MAX_PLAINTEXT_BYTES } = app;
 
@@ -145,6 +145,71 @@ check('the size note renders one plain string, no nested markup', () => {
   const div = src.match(/return html`<div class=\$\{'size-note'[^`]*`/);
   assert.ok(div, 'size-note div not found');
   assert.ok(!div[0].includes('\n'), 'the note element spans lines');
+});
+
+console.log('\nordinary use stays bounded');
+
+check('tombstone count is capped, not just aged', () => {
+  const { TOMBSTONE_CAP, rememberName } = app;
+  assert.ok(TOMBSTONE_CAP > 0, 'no tombstone cap');
+  let s = EMPTY_STATE;
+  for (let i = 0; i < 200; i++) {
+    const t = addItem(s, C, { name: `Shop item ${i}` });
+    const id = Object.keys(t.items).find((k) => !s.items[k]);
+    s = pruneTombstones(removeItem(t, C, id));
+  }
+  const tombs = Object.values(pruneTombstones(s).items).filter((i) => i.deleted.v).length;
+  assert.equal(tombs, TOMBSTONE_CAP,
+    `200 add/remove cycles left ${tombs} tombstones; age alone does not bound the payload`);
+});
+
+check('a short list stays far from the cap after a month of shopping', () => {
+  let s = EMPTY_STATE;
+  for (const n of ['Tomato sauce', 'Protein bars', 'Chopped tomatoes', 'Double cream',
+    'Peas', 'Onions', 'Kitchen roll', 'Tomato puree', 'Wipes', 'Oat milk', 'Bread',
+    'Bananas']) s = addItem(s, C, { name: n });
+  const liveIds = new Set(Object.keys(s.items));
+  for (let i = 0; i < 200; i++) {
+    const t = addItem(s, C, { name: `Shop item ${i}` });
+    const id = Object.keys(t.items).find((k) => !liveIds.has(k) && !s.items[k]);
+    s = pruneTombstones(removeItem(t, C, id));
+  }
+  assert.equal(visibleItems(s).length, 12, 'the visible list changed');
+  const used = published(s) / MAX_PLAINTEXT_BYTES;
+  assert.ok(used < 0.8,
+    `a 12-item list sat at ${Math.round(used * 100)}% of the cap after ordinary use`);
+  console.log(`       (12 items, 200 shops -> ${Math.round(used * 100)}% of cap)`);
+});
+
+check('a realistic list length fits comfortably', () => {
+  let s = EMPTY_STATE;
+  for (let i = 0; i < 60; i++) s = addItem(s, C, { name: `Grocery item ${i}` });
+  assert.ok(published(s) <= MAX_PLAINTEXT_BYTES,
+    '60 live items should fit; the cap would be too tight to be usable');
+});
+
+check('fitToCap leaves headroom instead of pinning at the limit', () => {
+  // Built without pruning, so the tombstones survive to give fitToCap
+  // something to drop. In normal use TOMBSTONE_CAP gets there first; this is
+  // the backstop, e.g. state arriving from an older build.
+  let s = EMPTY_STATE;
+  for (let i = 0; i < 130; i++) s = addItem(s, C, { name: `Item ${i}` });
+  const ids = Object.keys(s.items);
+  for (const id of ids.slice(0, 90)) s = removeItem(s, C, id);
+  assert.ok(stateBytes(s) > MAX_PLAINTEXT_BYTES, 'fixture is not over the cap');
+  const after = stateBytes(fitToCap(s));
+  assert.ok(after <= MAX_PLAINTEXT_BYTES * 0.95,
+    `fitted to ${Math.round(after / MAX_PLAINTEXT_BYTES * 100)}% of cap; `
+    + 'stopping at the limit means the next item trips it again');
+  assert.equal(visibleItems(fitToCap(s)).length, 40, 'a live item was dropped');
+});
+
+check('fitToCap cannot rescue a list whose live items alone exceed the cap', () => {
+  // Honest limit: it only drops tombstones. The UI has to ask the user.
+  let s = EMPTY_STATE;
+  for (let i = 0; i < 120; i++) s = addItem(s, C, { name: `Item ${i}` });
+  assert.ok(stateBytes(fitToCap(s)) > MAX_PLAINTEXT_BYTES);
+  assert.ok(itemsOverCap(fitToCap(s)) > 0, 'the user is given no count to act on');
 });
 
 console.log(failures ? `\n${failures} failing\n` : '\nall passing\n');

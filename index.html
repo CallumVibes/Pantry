@@ -302,12 +302,32 @@ const DEFAULT_RECIPES_URL = 'https://callumvibes.github.io/Recipes/';
 // device holding the key can write. Treat it as untrusted: a javascript: or
 // data: URL in an href is a stored injection, so only http(s) survives and
 // anything else falls back to the default. Never interpolate the raw value.
+// Recipes is keyed by the same nsec as Pantry (it shares the kitchenostr/v1
+// namespace) and reads #k= from the fragment, so without the key it just opens
+// whichever household that device last used — the Home list's recipes, even
+// when you tapped through from another list. The fragment is never sent to the
+// host, and anyone who can tap this link already holds the key.
+function withHouseholdKey(url, nsec) {
+  if (!nsec) return url;
+  try {
+    const u = new URL(url);
+    const frag = new URLSearchParams(u.hash.slice(1));
+    frag.set('k', nsec);                 // keep any other fragment params
+    u.hash = frag.toString();
+    return u.href;
+  } catch { return url; }
+}
 function safeExternalUrl(raw, fallback = DEFAULT_RECIPES_URL) {
   if (typeof raw !== 'string' || !raw.trim()) return fallback;
   let u; try { u = new URL(raw.trim()); } catch { return fallback; }
   return (u.protocol === 'http:' || u.protocol === 'https:') ? u.href : fallback;
 }
 const TOMBSTONE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+// How many recent deletions to keep as tombstones. They only guard against a
+// device that was offline when the delete happened resurrecting the item, so
+// the most recent few dozen cover any realistic sync gap — and this bounds
+// the payload, which age alone does not.
+const TOMBSTONE_CAP = 40;
 
 /* --- IndexedDB (a cache; the shareable link is the real backup) ----------- */
 const DBN = 'shoppinglist';
@@ -391,8 +411,17 @@ function visibleItems(s) { return Object.values(s.items).filter((i) => !i.delete
   const u = (b.checked.v ? 0 : (isUrgent(b) ? 1 : 0)) - (a.checked.v ? 0 : (isUrgent(a) ? 1 : 0));
   if (u) return u;
   const cat = a.cat.v.localeCompare(b.cat.v); if (cat) return cat; return a.born - b.born; }); }
+// A tombstone costs as much as a live item (~382 B), and an active household
+// list produces one per shop. Age alone is not a bound: 30 days of ordinary
+// use is ~85 tombstones and 34 KB, which fills the payload no matter how
+// short the visible list is. Cap the count too, the way history is capped.
 function pruneTombstones(s, ttl = TOMBSTONE_TTL_MS) { const cutoff = Date.now() - ttl; const items = {};
   for (const [id, i] of Object.entries(s.items)) { if (i.deleted.v && i.deleted.t < cutoff) continue; items[id] = i; }
+  const tombs = Object.entries(items).filter(([, i]) => i.deleted.v);
+  if (tombs.length > TOMBSTONE_CAP) {
+    tombs.sort((a, b) => b[1].deleted.t - a[1].deleted.t);        // newest first
+    for (const [id] of tombs.slice(TOMBSTONE_CAP)) delete items[id];
+  }
   const hist = Object.fromEntries(Object.entries(s.history || {}).sort((a, b) => b[1].t - a[1].t).slice(0, HISTORY_CAP));
   return { v: 1, items, history: hist, settings: s.settings || {} }; }
 // A delete only sets a tombstone, which keeps the item's full ~382 B until the
@@ -404,6 +433,9 @@ function pruneTombstones(s, ttl = TOMBSTONE_TTL_MS) { const cutoff = Date.now() 
 // item; losing that is better than a list that can never sync.
 function fitToCap(s, cap = MAX_PLAINTEXT_BYTES) {
   if (stateBytes(s) <= cap) return s;
+  // Aim below the cap, not at it. Stopping the moment it fits leaves the list
+  // pinned at 100% so the very next item trips the limit again.
+  const target = Math.floor(cap * 0.9);
   const oldest = Object.entries(s.items)
     .filter(([, i]) => i.deleted.v)
     .sort((a, b) => a[1].deleted.t - b[1].deleted.t)
@@ -411,7 +443,7 @@ function fitToCap(s, cap = MAX_PLAINTEXT_BYTES) {
   const items = { ...s.items };
   for (const id of oldest) {
     delete items[id];
-    if (stateBytes({ ...s, items }) <= cap) break;
+    if (stateBytes({ ...s, items }) <= target) break;
   }
   return { ...s, items };   // may still be over: live items alone can exceed it
 }
@@ -552,7 +584,7 @@ class ListSync {
 const store = (() => { let s = { screen: 'loading', items: [], status: { online: false, pending: false },
     showSave: false, canInstall: false, iosInstall: false, scanOpen: false, households: [], activeId: null, activeName: 'Pantry', sheetOpen: false,
     suggestions: [], toast: null, flashId: null, helpOpen: false, shareOpen: false,
-    sizeBytes: 0, itemsOver: 0, recipesUrl: DEFAULT_RECIPES_URL };
+    sizeBytes: 0, itemsOver: 0, recipesUrl: DEFAULT_RECIPES_URL, recipesKey: null };
   const subs = new Set();
   return { get: () => s, set: (p) => { s = { ...s, ...p }; subs.forEach((f) => f(s)); }, sub: (f) => { subs.add(f); return () => subs.delete(f); } }; })();
 
@@ -606,6 +638,11 @@ function nextName(base) {
 // so its own listId and its own cached snapshot — switching is just this.
 async function adopt(skHex) {
   identity = identityFrom(hexToBytes(skHex));
+  // Everything below is per-list. Without this reset the previous household's
+  // status survives the switch, so a small list inherits "too full to sync"
+  // from the one before it and keeps it until its own first publish.
+  store.set({ status: { online: false, pending: false }, sizeBytes: 0, itemsOver: 0,
+    recipesUrl: DEFAULT_RECIPES_URL, recipesKey: identity.nsec });
   await requestPersistence();
   sync?.stop();
   sync = new ListSync({ secretKey: identity.sk, relays: DEFAULT_RELAYS, listName: LIST_NAME,
@@ -1052,7 +1089,7 @@ function ListView() {
           ${(s.households.find((h) => h.id === s.activeId) || {}).saved === false
             && html`<span class="nb-dot" title="Not saved yet — share or copy the link so you don't lose it"></span>`}
           <span class="chev">▼</span></button>
-        <a class="xlink" href=${s.recipesUrl} target="_blank" rel="noopener noreferrer"
+        <a class="xlink" href=${withHouseholdKey(s.recipesUrl, s.recipesKey)} target="_blank" rel="noopener noreferrer"
           aria-label="Open Recipes in a new tab">Recipe <span aria-hidden="true">↗</span></a>
       </div>
       <div class="bar-right">
