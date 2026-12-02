@@ -124,6 +124,61 @@ check('total failure is still reported, and still fast', () => {
   assert.ok(after.ms < ACK_MS, 'a total rejection should not wait out the ack timeout');
 });
 
+console.log('\nopening the app is bounded too');
+
+const refresh = stripComments(src.slice(src.indexOf('async refresh()'), src.indexOf('_onRemote(ev) {')));
+
+check('the refresh query is bounded', () => {
+  // nostr-tools resolves querySync through onclose, which needs every relay
+  // to reach EOSE or close, so an unbounded query waits on the deadest one.
+  assert.match(refresh, /maxWait: REFRESH_MAX_WAIT_MS/, 'querySync has no maxWait');
+  const ms = Number((src.match(/const REFRESH_MAX_WAIT_MS = (\d+);/) || [])[1]);
+  assert.ok(ms > 0 && ms <= 10000, `refresh bound is ${ms} ms`);
+});
+
+check('the live subscription is bounded as well', () => {
+  const sub = stripComments(src.slice(src.indexOf('_subscribe() {'), src.indexOf('_onRemote(ev) {')));
+  assert.match(sub, /maxWait: REFRESH_MAX_WAIT_MS/, 'subscribeMany has no maxWait');
+});
+
+check('any relay event marks the app online', () => {
+  // oneose fires only once every relay has EOSEd, and _onRemote returns early
+  // for an event already seen — which is the usual case on reopening — so
+  // neither would set it.
+  const sub = stripComments(src.slice(src.indexOf('_subscribe() {'), src.indexOf('_onRemote(ev) {')));
+  assert.match(sub, /onevent: \(ev\) => \{ this\.opts\.onStatus\?\.\(\{ online: true \}\); this\._onRemote\(ev\); \}/,
+    'the status is not set when the first event arrives');
+});
+
+check('a read does not report itself as saving', () => {
+  assert.ok(!/onStatus\?\.\(\{ pending: true \}\)/.test(refresh),
+    'refresh claims pending, which the status line renders as "saving…" on a clean list');
+  assert.match(refresh, /pending: this\.dirty/);
+});
+
+/* The same two strategies, now for the open. */
+console.log('\nagainst relays that misbehave, on open');
+
+const MAXWAIT = Number((src.match(/const REFRESH_MAX_WAIT_MS = (\d+);/) || [])[1]);
+const openTime = (latencies, bounded, earlyOnline) => new Promise((res) => {
+  const t0 = Date.now(); let done = false, eosed = 0;
+  const finish = () => { if (!done) { done = true; res(Date.now() - t0); } };
+  for (const ms of latencies) {
+    const capped = bounded ? Math.min(ms, MAXWAIT / 60) : ms;   // scaled, to keep the suite quick
+    setTimeout(() => { if (earlyOnline) finish(); }, capped);
+    setTimeout(() => { if (++eosed === latencies.length) finish(); }, capped);
+  }
+});
+const HUNG = [20, 30, 40, 900];
+const beforeOpen = await openTime(HUNG, false, false);
+const afterOpen = await openTime(HUNG, true, true);
+
+check('a hung relay no longer holds the open', () => {
+  assert.ok(beforeOpen > 800, `the old path opened in ${beforeOpen} ms; fixture is not slow enough`);
+  assert.ok(afterOpen < 100, `still ${afterOpen} ms with one relay hung`);
+  console.log(`       (${beforeOpen} ms -> ${afterOpen} ms)`);
+});
+
 console.log('\nthe per-edit work is computed once');
 
 check('onState does not prune and fit twice', () => {

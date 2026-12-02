@@ -1,0 +1,58 @@
+# Zapstore listing for Pantry, published with zsp.
+#
+# Kept in the repo rather than only in WSL, so the listing is versioned with
+# the app and cannot be lost with the machine it was written on.
+#
+# Field names follow zsp's own reference (`zsp skill`). Three keys it accepts
+# silently and ignores — changelog, pubkey, communities — are deliberately
+# absent: writing them looks like configuration and does nothing.
+
+repository: https://github.com/CallumVibes/Pantry
+website: https://pantrylist.net
+
+# The APK is wrapped locally with goapk rather than attached to a GitHub
+# release, so zsp has to be pointed at the build. Set this to wherever goapk
+# writes it; a glob is fine.
+# release_source: ./build/pantry-*.apk
+# match: '.*\.apk$'
+
+# Nothing is fetched from GitHub or Fastlane: every value below is the one
+# that ends up in the listing. Without this, zsp tries Fastlane and then the
+# repository's own metadata, which is a second source of truth for fields
+# that are already written here.
+metadata_sources: []
+
+name: Pantry
+license: MIT
+icon: icon-512.png
+
+# One line. Plain text — markdown is not rendered here.
+summary: A shared shopping list for the people you live with.
+
+description: |
+  One list everyone can add to. Someone's at the shop, someone else at home
+  remembers you're out of milk — it shows up before they reach the till.
+
+  **No accounts.** You share a link, and whoever has it is on the list. There
+  is nothing to sign up for and no company holding your shopping.
+
+  **Private.** The list is encrypted before it leaves your phone. The key
+  lives after the `#` in the link, which browsers never send to the server,
+  so whoever hosts the page cannot read what's on it.
+
+  **Works in the shop.** It keeps working with no signal and syncs when you
+  come back. Installs to your home screen like a normal app.
+
+  Tick things off as you go, hold an item to mark it urgent, and add several
+  at once by separating them with commas.
+
+tags:
+  - shopping
+  - list
+  - household
+  - nostr
+  - offline
+
+supported_nips:
+  - 19   # nsec/npub encoding for the share link
+  - 44   # v2 encryption for the list itself

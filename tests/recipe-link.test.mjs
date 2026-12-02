@@ -111,6 +111,31 @@ check('it sits beside the list title, not in the right-hand group', () => {
   assert.ok(left[1].includes('class="brand"'), 'the title is not inside bar-left');
 });
 
+console.log('\nit can be turned off');
+
+check('the header only renders it when the toggle is on', () => {
+  assert.match(src, /\$\{s\.showRecipe && html`<a class="xlink"/,
+    'the link is always rendered; there is no way to hide it');
+});
+
+check('the preference is per device, not synced', () => {
+  // One person wanting the link is no reason to put it on everyone's screen,
+  // and a view preference should cost the synced payload nothing.
+  assert.match(src, /setShowRecipe: \(on\) => \{ store\.set\(\{ showRecipe: on \}\); setMeta\('hideRecipeLink', !on\); \}/,
+    'the toggle does not persist to per-device meta');
+  assert.ok(!/setSetting\([^)]*hideRecipeLink/.test(src), 'the toggle writes to the synced state');
+});
+
+check('it is read back at boot', () => {
+  assert.match(src, /getMeta\('hideRecipeLink'\)\) !== true/,
+    'the choice would not survive a reload');
+});
+
+check('it defaults to on', () => {
+  // A stored `true` means hidden, so an absent value leaves the link showing.
+  assert.match(src, /showRecipe: true/, 'the store does not default the link to visible');
+});
+
 console.log('\nit reads quieter than a primary button');
 
 check('styled as an outline, not filled', () => {
