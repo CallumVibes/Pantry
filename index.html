@@ -194,6 +194,13 @@
   .help-credit { text-align:center; color:var(--ink-faint); font-size:.88rem; margin:1.5rem 0 .3rem; }
   .help-credit a { color:var(--pen-ink); font-weight:600; text-decoration:none; }
   .help-credit a:hover { text-decoration:underline; }
+  /* Sits under the credit and is meant to be easy to miss: same faint ink as
+     the credit, a size down, and no button chrome. A tip is a kindness, not
+     a call to action. */
+  .help-tip { text-align:center; color:var(--ink-faint); font-size:.82rem; margin:.15rem 0 .4rem; }
+  .help-tip button { font:inherit; color:var(--ink-faint); background:none; border:0; padding:.35rem .25rem;
+    text-decoration:underline; text-underline-offset:2px; cursor:pointer; }
+  .help-tip button:hover { color:var(--pen-ink); }
   .share-sheet .note { margin:.2rem 0 1rem; }
   .qr { margin:0 0 1.2rem; display:grid; justify-items:center; }
   .qr img, .qr-ph { width:240px; height:240px; border-radius:var(--r-md); background:#fff; padding:12px; box-shadow:var(--shadow-card); }
@@ -243,38 +250,179 @@ const html = htm.bind(h);
 const DEFAULT_RELAYS = ['wss://relay.damus.io', 'wss://nos.lol', 'wss://relay.primal.net', 'wss://relay.ditto.pub/'];
 // Built-in vocabulary so typing finds words you've never added before, with
 // tidy spelling/capitalisation. Your own history always ranks ahead of these.
-const COMMON_ITEMS = [
-  'Apples','Bananas','Oranges','Lemons','Limes','Grapes','Strawberries','Blueberries','Raspberries','Avocado',
-  'Tomatoes','Potatoes','Onions','Garlic','Carrots','Broccoli','Cauliflower','Peppers','Cucumber','Lettuce',
-  'Spinach','Mushrooms','Courgette','Aubergine','Peas','Green beans','Sweetcorn','Celery','Leeks','Spring onions',
-  'Ginger','Chillies','Sweet potato','Cabbage','Kale','Melon','Pineapple','Pears','Peaches','Plums','Kiwi','Mango',
-  'Milk','Butter','Cheese','Cheddar','Eggs','Yoghurt','Cream','Double cream','Soured cream','Crème fraîche',
-  'Margarine','Mozzarella','Parmesan','Feta','Cottage cheese',
-  'Bread','Rolls','Bagels','Wraps','Pitta bread','Naan','Croissants','Crumpets','Baguette','Tortillas','Muffins',
-  'Chicken','Chicken breast','Beef mince','Mince','Steak','Sausages','Bacon','Ham','Pork','Turkey','Lamb',
-  'Salmon','Tuna','Cod','Prawns','Fish fingers',
-  'Rice','Pasta','Spaghetti','Noodles','Flour','Sugar','Salt','Pepper','Olive oil','Vegetable oil','Vinegar',
-  'Stock cubes','Baked beans','Chopped tomatoes','Tomato puree','Passata','Coconut milk','Lentils','Chickpeas',
-  'Kidney beans','Cereal','Porridge oats','Honey','Jam','Peanut butter','Marmite','Ketchup','Mayonnaise','Mustard',
-  'Brown sauce','Soy sauce','Gravy','Mixed herbs','Paprika','Cumin','Cinnamon','Curry powder','Oregano','Basil',
-  'Coffee','Tea bags','Hot chocolate','Biscuits','Crackers','Crisps','Chocolate','Nuts','Raisins','Baking powder',
-  'Icing sugar','Vanilla',
-  'Ice cream','Frozen peas','Chips','Pizza','Yorkshire puddings',
-  'Water','Orange juice','Apple juice','Squash','Lemonade','Cola','Beer','Wine',
-  'Washing up liquid','Washing powder','Fabric softener','Bin bags','Kitchen roll','Toilet roll','Cling film',
-  'Tin foil','Sponges','Bleach','Surface spray','Air freshener','Dishwasher tablets','Batteries','Light bulbs',
-  'Toothpaste','Toothbrush','Shampoo','Conditioner','Shower gel','Soap','Hand soap','Deodorant','Razors',
-  'Shaving foam','Moisturiser','Sun cream','Cotton wool','Cotton buds','Tissues','Wipes','Baby wipes','Nappies',
-  'Plasters','Paracetamol','Ibuprofen','Toilet cleaner','Sanitary pads','Tampons','Lip balm','Mouthwash',
-  // vegan / plant-based staples
-  'Tofu','Firm tofu','Silken tofu','Tempeh','Seitan','Quorn','Jackfruit','Falafel','Hummus','Edamame',
-  'Vegan sausages','Vegan burgers','Vegan mince','Vegan bacon','Vegan chicken','Plant-based mince',
-  'Oat milk','Soya milk','Almond milk','Vegan butter','Dairy-free spread','Vegan cheese','Vegan cream',
-  'Soya yoghurt','Coconut yoghurt','Oat cream',
-  'Black beans','Butter beans','Cannellini beans','Nutritional yeast','Tahini','Miso paste','Coconut oil',
-  'Maple syrup','Agave syrup','Almond butter','Cashews','Almonds','Chia seeds','Flaxseed','Pine nuts',
-  'Vegan mayonnaise','Vegan chocolate','Vegetable stock',
-];
+//
+// Grouped by aisle, because the same list does two jobs: it is the typeahead
+// pool (flattened into COMMON_ITEMS below) and it is where an item's category
+// comes from when the list is sorted. Keeping one source of truth means a word
+// added here is spelled, suggested and shelved in the same edit.
+//
+// The keys are ordered the way a UK supermarket tends to run. That order is
+// the sort order, so moving a key moves the aisle.
+const ITEMS_BY_CATEGORY = {
+  produce: [
+    'Apples','Bananas','Oranges','Lemons','Limes','Grapes','Strawberries','Blueberries','Raspberries','Avocado',
+    'Tomatoes','Potatoes','Onions','Garlic','Carrots','Broccoli','Cauliflower','Peppers','Cucumber','Lettuce',
+    'Spinach','Mushrooms','Courgette','Aubergine','Peas','Green beans','Sweetcorn','Celery','Leeks','Spring onions',
+    'Ginger','Chillies','Sweet potato','Cabbage','Kale','Melon','Pineapple','Pears','Peaches','Plums','Kiwi','Mango',
+    'Blackberries','Cherries','Nectarines','Apricots','Rhubarb','Grapefruit','Satsumas','Clementines',
+    'Pomegranate','Passion fruit','Figs','Coconut','Papaya','Watermelon','Cranberries','Beetroot',
+    'Butternut squash','Swede','Turnip','Parsnips','Radishes','Asparagus','Pak choi','Rocket','Watercress',
+    'Salad','Salad leaves','Baby spinach','Brussels sprouts','Spring greens','Fennel','Pumpkin','Shallots',
+    'Red onions','New potatoes','Chestnut mushrooms','Sugar snap peas','Mangetout','Corn on the cob',
+    'Coriander','Parsley','Mint','Rosemary','Thyme','Dill','Chives','Sage',
+    'Cilantro','Zucchini','Eggplant','Arugula','Scallions','Green onions','Bell peppers','Snow peas','Yams',
+    'Collard greens','Romaine','Iceberg lettuce','Russet potatoes','Cherry tomatoes','Grape tomatoes',
+    'Baby carrots','Acorn squash','Spaghetti squash',
+  ],
+  bakery: [
+    'Bread','Rolls','Bagels','Wraps','Pitta bread','Naan','Croissants','Crumpets','Baguette','Tortillas','Muffins',
+    'Sourdough','White bread','Brown bread','Wholemeal bread','Seeded bread','Brioche','Burger buns',
+    'Hot dog rolls','Baps','Teacakes','Hot cross buns','Scones','Doughnuts','Pain au chocolat',
+    'Danish pastries','Cake','Flapjacks','Breadsticks','Garlic bread','Fruit loaf','Malt loaf','Pancakes',
+    'Waffles',
+    'English muffins','Hamburger buns','Hot dog buns','Dinner rolls','Cornbread','Pita bread',
+    'Biscuit rolls',
+  ],
+  chilled: [
+    'Milk','Butter','Cheese','Cheddar','Eggs','Yoghurt','Cream','Double cream','Soured cream','Crème fraîche',
+    'Margarine','Mozzarella','Parmesan','Feta','Cottage cheese',
+    'Oat milk','Soya milk','Almond milk','Vegan butter','Dairy-free spread','Vegan cheese','Vegan cream',
+    'Soya yoghurt','Coconut yoghurt','Oat cream','Hummus',
+    'Whole milk','Semi skimmed milk','Skimmed milk','Greek yoghurt','Natural yoghurt','Halloumi','Brie',
+    'Camembert','Goats cheese','Cream cheese','Custard','Buttermilk','Cashew milk','Rice milk','Soya cream',
+    'Oat yoghurt','Vegan yoghurt','Guacamole','Tzatziki','Coleslaw','Potato salad','Puff pastry',
+    'Shortcrust pastry','Fresh pasta','Dips',
+    'Yogurt','Greek yogurt','Sour cream','Half and half','Heavy cream','Whipping cream','American cheese',
+    'Swiss cheese','Provolone','Monterey jack','String cheese','Shredded cheese',
+  ],
+  protein: [
+    'Chicken','Chicken breast','Beef mince','Mince','Steak','Sausages','Bacon','Ham','Pork','Turkey','Lamb',
+    'Salmon','Tuna','Cod','Prawns','Fish fingers',
+    'Tofu','Firm tofu','Silken tofu','Tempeh','Seitan','Quorn','Jackfruit','Falafel','Edamame',
+    'Vegan sausages','Vegan burgers','Vegan mince','Vegan bacon','Vegan chicken','Plant-based mince',
+    'Chicken thighs','Chicken wings','Drumsticks','Chicken nuggets','Pork chops','Lamb chops','Gammon',
+    'Stewing beef','Burgers','Burger patties','Meatballs','Chorizo','Salami','Pepperoni','Pastrami',
+    'Corned beef','Duck','Turkey mince','Pork mince','Haddock','Sea bass','Mackerel','Sardines','Crab',
+    'Mussels','Scallops','Smoked salmon','Fish cakes','Smoked tofu','Marinated tofu','Vegan nuggets',
+    'Vegan meatballs','Vegan hot dogs','Vegan pepperoni','Vegan fish fingers','Soya mince','Soya chunks',
+    'Ground beef','Ground turkey','Ground pork','Hot dogs','Deli meat','Lunch meat','Turkey bacon',
+    'Rotisserie chicken','Shrimp','Tilapia','Catfish','Halibut','Jerky',
+  ],
+  frozen: [
+    'Ice cream','Frozen peas','Chips','Pizza','Yorkshire puddings',
+    'Frozen berries','Frozen sweetcorn','Frozen broccoli','Frozen spinach','Frozen prawns','Frozen fish',
+    'Frozen vegetables','Frozen fruit','Frozen chips','Frozen roast potatoes','Hash browns',
+    'Potato waffles','Onion rings','Ice lollies','Sorbet','Vegan ice cream',
+    'French fries','Tater tots','Frozen waffles','Popsicles','Frozen burritos','Frozen dinners',
+    'Frozen corn',
+  ],
+  cupboard: [
+    'Rice','Pasta','Spaghetti','Noodles','Flour','Sugar','Salt','Pepper','Olive oil','Vegetable oil','Vinegar',
+    'Stock cubes','Baked beans','Chopped tomatoes','Tomato puree','Passata','Coconut milk','Lentils','Chickpeas',
+    'Kidney beans','Cereal','Porridge oats','Honey','Jam','Peanut butter','Marmite','Ketchup','Mayonnaise','Mustard',
+    'Brown sauce','Soy sauce','Gravy','Mixed herbs','Paprika','Cumin','Cinnamon','Curry powder','Oregano','Basil',
+    'Coffee','Tea bags','Hot chocolate','Biscuits','Crackers','Crisps','Chocolate','Nuts','Raisins','Baking powder',
+    'Icing sugar','Vanilla',
+    'Black beans','Butter beans','Cannellini beans','Nutritional yeast','Tahini','Miso paste','Coconut oil',
+    'Maple syrup','Agave syrup','Almond butter','Cashews','Almonds','Chia seeds','Flaxseed','Pine nuts',
+    'Vegan mayonnaise','Vegan chocolate','Vegetable stock',
+    'Couscous','Quinoa','Bulgur wheat','Polenta','Breadcrumbs','Panko','Cornflour','Bicarbonate of soda',
+    'Yeast','Agar agar','Caster sugar','Brown sugar','Golden syrup','Treacle','Cocoa powder',
+    'Chocolate chips','Custard powder','Jelly','Marshmallows','Popcorn','Pretzels','Tortilla chips',
+    'Peanuts','Walnuts','Pecans','Pistachios','Hazelnuts','Sunflower seeds','Pumpkin seeds','Sesame seeds',
+    'Dried apricots','Prunes','Sultanas','Currants','Tinned sweetcorn','Tinned peaches','Mushy peas',
+    'Spaghetti hoops','Soup','Ramen','Rice noodles','Egg noodles','Stir fry sauce','Curry paste',
+    'Hot sauce','Sriracha','Worcestershire sauce','Balsamic vinegar','White wine vinegar',
+    'Apple cider vinegar','Sesame oil','Sunflower oil','Rapeseed oil','Olives','Capers','Gherkins',
+    'Pickles','Chutney','Horseradish','Cranberry sauce','Mint sauce','Apple sauce','Pesto','Pasta sauce',
+    'Tomato sauce','Stock pots','Marmalade','Lemon curd','Chocolate spread','Tea','Green tea','Herbal tea',
+    'Instant coffee','Ground coffee','Coffee beans','Decaf coffee','Turmeric','Garam masala',
+    'Chilli powder','Chilli flakes','Cayenne pepper','Nutmeg','Cloves','Bay leaves','Mixed spice',
+    'Ground ginger','Ground coriander',
+    'Cookies','Graham crackers','Oatmeal','Grits','Granola','Granola bars','Trail mix','Canned beans',
+    'Canned corn','Canned tomatoes','Tomato paste','Powdered sugar','Confectioners sugar',
+    'All purpose flour','Baking soda','Vanilla extract','Corn syrup','Molasses','Cornmeal','Brown rice',
+    'White rice','Jasmine rice','Basmati rice','Chicken broth','Vegetable broth','Beef broth','Bouillon',
+    'Ranch dressing','Salad dressing','Barbecue sauce','Salsa','Taco shells','Refried beans','Pinto beans',
+    'Black eyed peas','Garbanzo beans','Mac and cheese','Shortening',
+  ],
+  drinks: [
+    'Water','Orange juice','Apple juice','Squash','Lemonade','Cola','Beer','Wine',
+    'Sparkling water','Still water','Tonic water','Ginger beer','Ginger ale','Cordial','Fruit juice',
+    'Pineapple juice','Cranberry juice','Tomato juice','Smoothie','Energy drink','Iced tea','Kombucha',
+    'Cider','Lager','Ale','Vodka','Gin','Whisky','Rum','Prosecco','Champagne','Red wine','White wine',
+    'Rosé','Alcohol free beer','Milkshake','Diet cola','Fizzy drinks',
+    'Soda','Root beer','Seltzer','Iced coffee','Sports drink','Juice boxes','Bottled water','Hard seltzer',
+  ],
+  household: [
+    'Washing up liquid','Washing powder','Fabric softener','Bin bags','Kitchen roll','Toilet roll','Cling film',
+    'Tin foil','Sponges','Bleach','Surface spray','Air freshener','Dishwasher tablets','Batteries','Light bulbs',
+    'Toothpaste','Toothbrush','Shampoo','Conditioner','Shower gel','Soap','Hand soap','Deodorant','Razors',
+    'Shaving foam','Moisturiser','Sun cream','Cotton wool','Cotton buds','Tissues','Wipes','Baby wipes','Nappies',
+    'Plasters','Paracetamol','Ibuprofen','Toilet cleaner','Sanitary pads','Tampons','Lip balm','Mouthwash',
+    'Laundry detergent','Stain remover','Scourers','Tea towels','Oven cleaner','Limescale remover',
+    'Drain unblocker','Glass cleaner','Floor cleaner','Disinfectant','Antibacterial spray','Hand sanitiser',
+    'Rubber gloves','Bin liners','Freezer bags','Sandwich bags','Food bags','Baking paper',
+    'Greaseproof paper','Matches','Candles','Sellotape','Pegs','Hairbrush','Comb','Hair gel','Hairspray',
+    'Dry shampoo','Body lotion','Hand cream','Face wash','Face cream','Makeup wipes','Cotton pads',
+    'Dental floss','Vitamins','Multivitamins','Vitamin D','Vitamin B12','Iron tablets','Antihistamines',
+    'Hay fever tablets','Throat lozenges','Cough syrup','Indigestion tablets','Nail clippers',
+    'Paper towels','Toilet paper','Trash bags','Garbage bags','Ziploc bags','Plastic wrap','Aluminum foil',
+    'Dish soap','Dishwasher detergent','Dryer sheets','Cotton swabs','Bandages','Acetaminophen','Diapers',
+    'Baby formula','Napkins','Paper plates','Plastic cups','Facial tissues','Body wash','Lotion',
+    'Razor blades','Shaving cream','Sunscreen','Contact solution',
+  ],
+};
+// Aisle order. An item whose category is not in here sorts last, which is
+// where anything the dictionary does not recognise ends up.
+const CATEGORY_ORDER = Object.keys(ITEMS_BY_CATEGORY);
+const COMMON_ITEMS = CATEGORY_ORDER.flatMap((c) => ITEMS_BY_CATEGORY[c]);
+// A Map, not an object: an item's cat is free text off the wire, and a plain
+// object would answer to 'constructor' and '__proto__' through the prototype
+// chain, handing the sort a function where a number belongs.
+const CATEGORY_RANK = new Map(CATEGORY_ORDER.map((c, i) => [c, i]));
+// Anything the dictionary does not recognise sorts after every known aisle.
+// That is deliberate: a wrong aisle sends you to the wrong end of the shop,
+// an unknown one only costs you the walk you were making anyway.
+const UNCATEGORISED_RANK = CATEGORY_ORDER.length;
+function normaliseName(s) { return String(s || '').toLowerCase().normalize('NFKD')
+  .replace(/\p{M}/gu, '').replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim(); }
+const CATEGORY_BY_NAME = (() => { const m = new Map();
+  for (const c of CATEGORY_ORDER) for (const n of ITEMS_BY_CATEGORY[c]) m.set(normaliseName(n), c);
+  return m; })();
+// "Apple" should find "Apples", and "tomatoes" should find "Tomato" were only
+// the singular listed. Both directions, since people type either.
+function lookupCategoryWord(key) { if (!key) return '';
+  const hit = CATEGORY_BY_NAME.get(key); if (hit) return hit;
+  const alts = [`${key}s`, `${key}es`, key.replace(/ies$/, 'y'), key.replace(/es$/, ''), key.replace(/s$/, '')];
+  for (const alt of alts) { if (alt === key) continue; const h = CATEGORY_BY_NAME.get(alt); if (h) return h; }
+  return ''; }
+// Which aisle a typed name belongs to. Tried longest-suffix first, because
+// the head of a shopping-list name is nearly always the qualifier and the
+// tail is the thing itself: "oat milk" is milk, "vegan chicken" is chicken.
+// Unknown names get '' and sort last rather than being guessed into an aisle.
+// visibleItems runs on every render and the comparator asks this O(n log n)
+// times, so the answer is remembered. The dictionary is static, so a name's
+// category cannot change under the cache; the cap is only there to stop a
+// long session of typos growing it without bound.
+const CATEGORY_CACHE = new Map();
+const CATEGORY_CACHE_CAP = 500;
+function categoryOf(name) { const key = normaliseName(name); if (!key) return '';
+  const cached = CATEGORY_CACHE.get(key); if (cached !== undefined) return cached;
+  const words = key.split(' ');
+  let found = '';
+  for (let i = 0; i < words.length; i += 1) {
+    const hit = lookupCategoryWord(words.slice(i).join(' ')); if (hit) { found = hit; break; } }
+  if (CATEGORY_CACHE.size >= CATEGORY_CACHE_CAP) CATEGORY_CACHE.clear();
+  CATEGORY_CACHE.set(key, found);
+  return found; }
+// Tipping is optional and deliberately quiet: one line at the foot of the
+// help sheet. Empty string hides the line entirely.
+const LIGHTNING_ADDRESS = 'cal@cake.cash';
+// Shown as the word "on-chain" rather than in full: 42 characters of bech32
+// would be the loudest thing on the sheet, and nobody reads an address off a
+// screen anyway — they copy it.
+const ONCHAIN_ADDRESS = 'bc1qhnvyhlkznnswsptf6vdxuynvszgj8ksx3hy5jg';
 const LIST_KIND = 30078;
 const LIST_NAME = 'groceries';
 // The largest JSON payload that still fits a relay's 65536-byte event limit.
@@ -410,11 +558,21 @@ const restoreItem = (s, c, id) => setFields(s, c, id, { deleted: false });
 // One flag: urgent (red) or not. Urgent unchecked items rise to the top;
 // checked items always sink below, and their priority is ignored.
 const isUrgent = (i) => (i.prio && i.prio.v) === 'red';
+// An explicit cat on the item wins, so "put this one in that aisle" needs no
+// new field if it is ever wanted. Nothing writes one today, so the name
+// decides and the dictionary is the only thing to keep up to date.
+function itemRank(i) { const explicit = (i.cat && i.cat.v) || '';
+  const c = CATEGORY_RANK.has(explicit) ? explicit : categoryOf(i.name && i.name.v);
+  const r = CATEGORY_RANK.get(c); return r === undefined ? UNCATEGORISED_RANK : r; }
 function visibleItems(s) { return Object.values(s.items).filter((i) => !i.deleted.v).sort((a, b) => {
   if (a.checked.v !== b.checked.v) return a.checked.v ? 1 : -1;
   const u = (b.checked.v ? 0 : (isUrgent(b) ? 1 : 0)) - (a.checked.v ? 0 : (isUrgent(a) ? 1 : 0));
   if (u) return u;
-  const cat = a.cat.v.localeCompare(b.cat.v); if (cat) return cat; return a.born - b.born; }); }
+  // Outstanding items group by aisle, so a shop is one pass through the shop
+  // rather than one pass per item. Checked items keep the order they were
+  // ticked in: that is what the "Got it" list is a record of.
+  if (!a.checked.v) { const c = itemRank(a) - itemRank(b); if (c) return c; }
+  return a.born - b.born; }); }
 // A tombstone costs as much as a live item (~382 B), and an active household
 // list produces one per shop. Age alone is not a bound: 30 days of ordinary
 // use is ~85 tombstones and 34 KB, which fills the payload no matter how
@@ -964,6 +1122,15 @@ function Chip({ name, onAdd, canForget }) {
     onClick=${click}><span class="plus">+</span>${name}</button>`;
 }
 
+// Copy rather than a lightning: link: a device with no wallet registered for
+// the scheme shows nothing at all, which reads as a broken button. Copying
+// always works and says so.
+async function copyAddress(value, label) {
+  try { await navigator.clipboard.writeText(value); showToast(`${label} copied`); }
+  catch { showToast(value); }
+}
+const copyLightning = () => copyAddress(LIGHTNING_ADDRESS, 'Lightning address');
+const copyOnchain = () => copyAddress(ONCHAIN_ADDRESS, 'Bitcoin address');
 function Help() {
   return html`<div class="sheet-overlay" onClick=${(e) => { if (e.target.classList.contains('sheet-overlay')) actions.closeHelp(); }}>
     <div class="sheet help">
@@ -996,6 +1163,10 @@ function Help() {
         <${RecipeLinkToggle} />
       </div>
       <p class="help-credit">Vibed with 🧡 by <a href="https://primal.net/p/nprofile1qqs2qv26p0uq54mrujna2th52t9pz0c5pkk3h4r5k3jslmltgw08xhqkrvc2j" target="_blank" rel="noopener noreferrer">Callum</a></p>
+      ${LIGHTNING_ADDRESS && html`<p class="help-tip">
+        Free, no accounts. <button type="button" onClick=${copyLightning}>Tip ${LIGHTNING_ADDRESS}</button>${
+          ONCHAIN_ADDRESS && html` · <button type="button" title="Copy the on-chain address" onClick=${copyOnchain}>on-chain</button>`}
+      </p>`}
     </div>
   </div>`;
 }
