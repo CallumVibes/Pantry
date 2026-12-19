@@ -55,9 +55,10 @@ It's deliberately kept simple — it's a grocery list, not a productivity suite.
 - **Undo a removal**, even after it has synced to other phones
 - **Join by QR** for when a shared link opens in the wrong browser — a real
   problem on iPhone, where each browser gets its own storage
-- Optional link to a companion **recipe box**. Off by default, because it hands
-  the household key to whatever address you point it at; the help sheet explains
-  it and lets you turn it on
+- Optional link to **[Recipes](https://callumvibes.github.io/Recipes/)**, a
+  companion recipe box (see below). Off by default, because the link hands the
+  household key to whatever address you point it at; the help sheet explains it
+  and lets you turn it on
 - Tap an item to rename it; tap a list's name to switch, rename, or leave it
 - Installable, works offline
 
@@ -114,6 +115,24 @@ If installed phones don't pick up a change, bump `CACHE_VERSION` in `sw.js` (e.g
   re-sharing the link.
 - Keys are generated on each device and never sent to the host — the host only
   serves the page.
+
+---
+
+## Recipes, a companion app
+
+**[Recipes](https://callumvibes.github.io/Recipes/)**
+([source](https://github.com/CallumVibes/Recipes)) is a recipe box built the
+same way as Pantry: no accounts, one link to share, and the same nostr relays
+underneath. It's useful on its own, and you don't need Pantry to use it.
+
+The two can be joined up. Turn on **Show the Recipe link** in Pantry's help
+sheet and a `Recipe ↗` link appears at the top, opening your recipe box with
+the same household already loaded — so a recipe's ingredients and the shopping
+list know about each other.
+
+That link carries the household key in the address, which is why it's off until
+you ask for it. If you point it at your own copy rather than the one above, set
+the address in the help sheet and the key goes there instead.
 
 ---
 
