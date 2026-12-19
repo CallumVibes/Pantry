@@ -459,6 +459,20 @@ function withHouseholdKey(url, nsec) {
     return u.href;
   } catch { return url; }
 }
+// The header Recipe link carries the household key to another origin, so it
+// is opt-in: a new household should never hand its key to a domain it has not
+// chosen. Discovery is handled separately, by a plain keyless link in the help
+// sheet.
+//
+// `showRecipeLink` is the setting now. `hideRecipeLink` is what earlier
+// versions wrote, and only ever when someone touched the toggle — so a stored
+// `false` there is a person who deliberately turned the link ON, and they keep
+// it. Anyone who never touched it starts off.
+function recipeLinkVisible(showPref, legacyHidePref) {
+  if (showPref === true) return true;
+  if (showPref === false) return false;
+  return legacyHidePref === false;
+}
 function safeExternalUrl(raw, fallback = DEFAULT_RECIPES_URL) {
   if (typeof raw !== 'string' || !raw.trim()) return fallback;
   let u; try { u = new URL(raw.trim()); } catch { return fallback; }
@@ -774,7 +788,7 @@ const store = (() => { let s = { screen: 'loading', items: [], status: { online:
     showSave: false, canInstall: false, iosInstall: false, scanOpen: false, households: [], activeId: null, activeName: 'Pantry', sheetOpen: false,
     suggestions: [], toast: null, flashId: null, helpOpen: false, shareOpen: false,
     sizeBytes: 0, itemsOver: 0, recipesUrl: DEFAULT_RECIPES_URL, recipesKey: null,
-    showRecipe: true };
+    showRecipe: false };
   const subs = new Set();
   return { get: () => s, set: (p) => { s = { ...s, ...p }; subs.forEach((f) => f(s)); }, sub: (f) => { subs.add(f); return () => subs.delete(f); } }; })();
 
@@ -798,7 +812,8 @@ const isIOSDevice = () => /iphone|ipad|ipod/i.test(navigator.userAgent)
   || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 async function setupInstall() {
   installDismissed = (await getMeta('installDismissed')) === true;
-  store.set({ showRecipe: (await getMeta('hideRecipeLink')) !== true });
+  store.set({ showRecipe: recipeLinkVisible(await getMeta('showRecipeLink'),
+    await getMeta('hideRecipeLink')) });
   installInit = true;
   if (installDismissed) { store.set({ canInstall: false, iosInstall: false }); return; }
   const standalone = navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
@@ -915,7 +930,7 @@ const actions = {
   openSheet: () => store.set({ sheetOpen: true }),
   closeSheet: () => store.set({ sheetOpen: false }),
   openHelp: () => store.set({ helpOpen: true }),
-  setShowRecipe: (on) => { store.set({ showRecipe: on }); setMeta('hideRecipeLink', !on); },
+  setShowRecipe: (on) => { store.set({ showRecipe: on }); setMeta('showRecipeLink', on); },
   closeHelp: () => store.set({ helpOpen: false }),
   switchTo,
   createList: async () => {
@@ -1158,8 +1173,12 @@ function Help() {
       </div>
       <div class="help-section">
         <h3>Recipes</h3>
-        <p>The <b>Recipe ↗</b> link at the top opens your recipes in a new tab. Turn it
-          off if you don’t use them — this only changes your own device.</p>
+        <p><a href=${DEFAULT_RECIPES_URL} target="_blank" rel="noopener noreferrer">Recipes</a> is a
+          separate recipe box that works the same way — no accounts, one link to share. Have a look
+          if you fancy it.</p>
+        <p>Switch this on and a <b>Recipe ↗</b> link appears at the top, opening your recipe box
+          with this household already loaded. It passes the household key, so it is off until you
+          ask for it. This only changes your own device.</p>
         <${RecipeLinkToggle} />
       </div>
       <p class="help-credit">Vibed with 🧡 by <a href="https://primal.net/p/nprofile1qqs2qv26p0uq54mrujna2th52t9pz0c5pkk3h4r5k3jslmltgw08xhqkrvc2j" target="_blank" rel="noopener noreferrer">Callum</a></p>

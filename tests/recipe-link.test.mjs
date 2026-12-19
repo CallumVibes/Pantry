@@ -121,19 +121,23 @@ check('the header only renders it when the toggle is on', () => {
 check('the preference is per device, not synced', () => {
   // One person wanting the link is no reason to put it on everyone's screen,
   // and a view preference should cost the synced payload nothing.
-  assert.match(src, /setShowRecipe: \(on\) => \{ store\.set\(\{ showRecipe: on \}\); setMeta\('hideRecipeLink', !on\); \}/,
+  assert.match(src, /setShowRecipe: \(on\) => \{ store\.set\(\{ showRecipe: on \}\); setMeta\('showRecipeLink', on\); \}/,
     'the toggle does not persist to per-device meta');
-  assert.ok(!/setSetting\([^)]*hideRecipeLink/.test(src), 'the toggle writes to the synced state');
+  assert.ok(!/setSetting\([^)]*(show|hide)RecipeLink/.test(src), 'the toggle writes to the synced state');
 });
 
 check('it is read back at boot', () => {
-  assert.match(src, /getMeta\('hideRecipeLink'\)\) !== true/,
+  assert.match(src, /recipeLinkVisible\(await getMeta\('showRecipeLink'\)/,
     'the choice would not survive a reload');
 });
 
-check('it defaults to on', () => {
-  // A stored `true` means hidden, so an absent value leaves the link showing.
-  assert.match(src, /showRecipe: true/, 'the store does not default the link to visible');
+check('it defaults to off, because the link carries the household key', () => {
+  // withHouseholdKey puts the nsec in the fragment, so showing this by
+  // default would hand a new household's key to whatever origin the recipes
+  // URL points at, before anyone had asked for that. Discovery lives in the
+  // help sheet instead, as a plain link with no key on it.
+  // recipe-link-default.test.mjs covers the rule and its migration.
+  assert.match(src, /showRecipe: false/, 'the link defaults to visible');
 });
 
 console.log('\nit reads quieter than a primary button');
