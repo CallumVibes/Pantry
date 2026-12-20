@@ -500,7 +500,30 @@ const TOMBSTONE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 // device that was offline when the delete happened resurrecting the item, so
 // the most recent few dozen cover any realistic sync gap — and this bounds
 // the payload, which age alone does not.
-const TOMBSTONE_CAP = 40;
+const TOMBSTONE_CAP = 20;
+// How long a ticked item stays on the list before it is dropped outright.
+// "Got it" is a record of the shop you just did, not an archive: after a
+// fortnight nobody is going to untick last month's milk, and 26 ticked items
+// cost ~11 KB of a 40 KB payload.
+//
+// This deletes rather than tombstoning, which is the whole point -- a
+// tombstone costs the same bytes as the item it replaces, so Clear frees
+// nothing today. Dropping outright is safe because the rule is deterministic:
+// every device applies the same cutoff to the same checked.t and reaches the
+// same answer, so there is no copy left to resurrect it on merge. A device
+// offline past the cutoff can still re-add it, exactly as it can with an
+// aged-out tombstone.
+const CHECKED_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+// Registers at their default cost ~48 B each and four of the seven are empty
+// on an ordinary item, so ~46% of every item is fields holding "". Omitting
+// them on write needs every device to hydrate them back on read. Readers
+// ship first; flip this on once the fleet has had time to update, or an old
+// device reading a compact payload hits undefined.v and dies.
+const COMPACT_WRITES = false;
+// Absent register: t=0 so it always loses LWW against any real write.
+const ABSENT = Object.freeze({ v: '', t: 0, c: '' });
+const ITEM_REGS = ['name', 'qty', 'note', 'cat', 'checked', 'deleted', 'prio'];
+const REG_DEFAULT = { name: '', qty: '', note: '', cat: '', checked: false, deleted: false, prio: '' };
 // How long to wait for the first relay to confirm before treating the publish
 // as unconfirmed and retrying. Without a bound, four hung sockets would leave
 // `publishing` true and wedge every later flush.
@@ -542,7 +565,17 @@ async function requestPersistence() {
 
 /* --- CRDT (validated: commutative / idempotent / associative merge) -------- */
 const EMPTY_STATE = { v: 1, items: {}, history: {}, settings: {} };
-const HISTORY_CAP = 60; // keep the payload bounded — plenty for a household
+const HISTORY_CAP = 60; // live suggestions kept — plenty for a household
+// A forgotten suggestion is a hidden entry, and it used to compete with real
+// suggestions for the HISTORY_CAP slots -- while sorting above all of them,
+// because forgetting stamps it with now(). Forget twenty things and twenty of
+// the sixty slots held entries that display nothing and evict the ones that
+// do. Budget them separately, the way tombstones are.
+const HIDDEN_CAP = 20;
+// A hidden entry only has to outlive the copies on other devices, so that the
+// forget wins on merge rather than being resurrected. Three months is well
+// past any realistic sync gap.
+const HIDDEN_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 const NOPRIO = { v: '', t: 0 }; // default for items from before priorities existed
 function randomHex(n) { const b = new Uint8Array(n); crypto.getRandomValues(b);
   return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join(''); }
@@ -553,11 +586,54 @@ function now() { const t = Math.max(Date.now(), lastTs + 1); lastTs = t; return 
 function observe(t) { if (t > lastTs) lastTs = t; }
 const reg = (v, c) => ({ v, t: now(), c });
 function mergeReg(a, b) { if (a.t !== b.t) return a.t > b.t ? a : b; if (a.c !== b.c) return a.c > b.c ? a : b; return a; }
-function mergeItem(a, b) { return { id: a.id, born: Math.min(a.born, b.born),
+// A register may be absent because the writer omitted it at its default, or
+// because the item is a stripped tombstone. Either way it must read back as a
+// losing register rather than undefined -- every call site does `i.name.v`.
+function regOf(i, k) {
+  const r = i[k];
+  return r || (REG_DEFAULT[k] === '' ? ABSENT : { v: REG_DEFAULT[k], t: 0, c: '' });
+}
+function hydrateItem(i) {
+  if (!i || typeof i !== 'object') return i;
+  let missing = false;
+  for (const k of ITEM_REGS) if (!i[k]) { missing = true; break; }
+  if (!missing) return i;
+  const out = { id: i.id, born: i.born };
+  for (const k of ITEM_REGS) out[k] = regOf(i, k);
+  return out;
+}
+function hydrateState(s) {
+  if (!s || typeof s.items !== 'object' || !s.items) return s;
+  const items = {};
+  for (const [id, i] of Object.entries(s.items)) items[id] = hydrateItem(i);
+  return { ...s, items };
+}
+// A tombstone's only job is to say "this id is deleted, as of t". Nothing
+// reads its name or quantity, so carrying them costs ~355 B to no end.
+function compactItem(i) {
+  if (i.deleted && i.deleted.v) return { id: i.id, born: i.born, deleted: i.deleted };
+  if (!COMPACT_WRITES) return i;
+  const out = { id: i.id, born: i.born };
+  for (const k of ITEM_REGS) {
+    const r = i[k];
+    if (!r) continue;
+    if (r.v === REG_DEFAULT[k] && !r.c) continue;   // never written
+    if (r.v === REG_DEFAULT[k] && r.t === 0) continue;
+    out[k] = r;
+  }
+  if (!out.name) out.name = i.name;                 // name always travels
+  return out;
+}
+// The result goes back through compactItem so that merging is closed over the
+// compact form. Without it a merge rebuilds every register it just read, and
+// a tombstone slimmed by pruneTombstones is full-size again after one sync --
+// which is the saving gone, on every device, every round.
+function mergeItem(a0, b0) { const a = hydrateItem(a0), b = hydrateItem(b0);
+  return compactItem({ id: a.id, born: Math.min(a.born, b.born),
   name: mergeReg(a.name, b.name), qty: mergeReg(a.qty, b.qty), note: mergeReg(a.note, b.note),
   cat: mergeReg(a.cat, b.cat), checked: mergeReg(a.checked, b.checked), deleted: mergeReg(a.deleted, b.deleted),
-  prio: mergeReg(a.prio || NOPRIO, b.prio || NOPRIO) }; }
-function observeItem(i) { for (const k of ['name','qty','note','cat','checked','deleted','prio']) { const r = i[k]; if (r) observe(r.t); } }
+  prio: mergeReg(a.prio || NOPRIO, b.prio || NOPRIO) }); }
+function observeItem(i) { for (const k of ITEM_REGS) { const r = i[k]; if (r) observe(r.t); } }
 function mergeHistory(a = {}, b = {}) { const out = { ...a };
   for (const [k, v] of Object.entries(b)) { observe(v.t); if (!out[k] || v.t > out[k].t) out[k] = v; }
   return out; }
@@ -568,14 +644,15 @@ function mergeSettings(a = {}, b = {}) { const out = { ...a };
   for (const [k, v] of Object.entries(b)) { observe(v.t); if (!out[k] || v.t > out[k].t) out[k] = v; }
   return out; }
 function mergeList(a, b) { const items = { ...a.items };
-  for (const [id, bi] of Object.entries(b.items)) { observeItem(bi); items[id] = items[id] ? mergeItem(items[id], bi) : bi; }
+  for (const [id, bi] of Object.entries(b.items)) { observeItem(bi); items[id] = items[id] ? mergeItem(items[id], bi) : compactItem(hydrateItem(bi)); }
   return { v: 1, items, history: mergeHistory(a.history, b.history),
     settings: mergeSettings(a.settings, b.settings) }; }
 function addItem(s, c, f) { const id = newItemId(); const name = (f.name || '').trim();
   const item = { id, born: now(), name: reg(name, c), qty: reg(f.qty || '', c),
     note: reg(f.note || '', c), cat: reg(f.cat || '', c), checked: reg(false, c), deleted: reg(false, c), prio: reg('', c) };
   const history = { ...(s.history || {}) };
-  if (name) history[name.toLowerCase()] = { name, t: now() }; // remember for quick re-add
+  if (name) { const key = name.toLowerCase();                 // remember for quick re-add
+    history[key] = COMPACT_WRITES ? historyEntry(key, name) : { name, t: now() }; }
   return { v: 1, items: { ...s.items, [id]: item }, history, settings: s.settings || {} }; }
 function setFields(s, c, id, patch) { const cur = s.items[id]; if (!cur) return s;
   const next = { ...cur }; for (const [k, v] of Object.entries(patch)) next[k] = reg(v, c);
@@ -608,15 +685,40 @@ function visibleItems(s) { return Object.values(s.items).filter((i) => !i.delete
 // list produces one per shop. Age alone is not a bound: 30 days of ordinary
 // use is ~85 tombstones and 34 KB, which fills the payload no matter how
 // short the visible list is. Cap the count too, the way history is capped.
+// Ticked items are live items, so no tombstone cap ever touches them: they
+// accumulate one shop at a time until the payload is full. Drop them outright
+// once they are past the cutoff -- see CHECKED_TTL_MS for why that is safe.
+function purgeOldChecked(s, ttl = CHECKED_TTL_MS) {
+  const cutoff = Date.now() - ttl; const items = {};
+  for (const [id, i] of Object.entries(s.items)) {
+    if (!i.deleted.v && i.checked.v && i.checked.t < cutoff) continue;
+    items[id] = i;
+  }
+  return { ...s, items };
+}
 function pruneTombstones(s, ttl = TOMBSTONE_TTL_MS) { const cutoff = Date.now() - ttl; const items = {};
-  for (const [id, i] of Object.entries(s.items)) { if (i.deleted.v && i.deleted.t < cutoff) continue; items[id] = i; }
-  const tombs = Object.entries(items).filter(([, i]) => i.deleted.v);
+  for (const [id, i] of Object.entries(s.items)) { if (i.deleted.v && i.deleted.t < cutoff) continue; items[id] = compactItem(i); }
+  const tombs = Object.entries(items).filter(([, i]) => i.deleted && i.deleted.v);
   if (tombs.length > TOMBSTONE_CAP) {
     tombs.sort((a, b) => b[1].deleted.t - a[1].deleted.t);        // newest first
     for (const [id] of tombs.slice(TOMBSTONE_CAP)) delete items[id];
   }
-  const hist = Object.fromEntries(Object.entries(s.history || {}).sort((a, b) => b[1].t - a[1].t).slice(0, HISTORY_CAP));
-  return { v: 1, items, history: hist, settings: s.settings || {} }; }
+  return { v: 1, items, history: pruneHistory(s.history), settings: s.settings || {} }; }
+// Two budgets, not one. Hidden entries are forget-tombstones: they are newer
+// than everything (forgetting stamps now()) and display nothing, so sharing a
+// single cap with live suggestions let them evict exactly the entries the cap
+// exists to keep.
+function pruneHistory(h, now_ = Date.now()) {
+  const cutoff = now_ - HIDDEN_TTL_MS;
+  const live = [], hidden = [];
+  for (const [k, e] of Object.entries(h || {})) {
+    if (!e.hidden) { live.push([k, e]); continue; }
+    if (e.t >= cutoff) hidden.push([k, e]);
+  }
+  live.sort((a, b) => b[1].t - a[1].t);
+  hidden.sort((a, b) => b[1].t - a[1].t);
+  return Object.fromEntries(live.slice(0, HISTORY_CAP).concat(hidden.slice(0, HIDDEN_CAP)));
+}
 // A delete only sets a tombstone, which keeps the item's full ~382 B until the
 // TTL expires. That makes "remove some items" useless advice when the list is
 // already over the cap: deleting every item still leaves it unpublishable, so
@@ -630,7 +732,7 @@ function fitToCap(s, cap = MAX_PLAINTEXT_BYTES) {
   // pinned at 100% so the very next item trips the limit again.
   const target = Math.floor(cap * 0.9);
   const oldest = Object.entries(s.items)
-    .filter(([, i]) => i.deleted.v)
+    .filter(([, i]) => i.deleted && i.deleted.v)
     .sort((a, b) => a[1].deleted.t - b[1].deleted.t)
     .map(([id]) => id);
   const items = { ...s.items };
@@ -649,16 +751,27 @@ function itemsOverCap(s, cap = MAX_PLAINTEXT_BYTES) {
   const per = Math.max(1, Math.round((stateBytes(s) - stateBytes(EMPTY_STATE)) / Math.max(1, Object.keys(s.items).length)));
   return Math.max(1, Math.ceil(over / per));
 }
+// The map key is the lowercased name, so storing `name` as well duplicates it
+// -- 17 B of a 49 B entry. Keep it only when the capitalised key does not
+// reproduce what the user typed ("HP sauce", "wd40"), which is the minority.
+const capitalise = (k) => k.charAt(0).toUpperCase() + k.slice(1);
+const histName = (key, e) => e.name || capitalise(key);
+function historyEntry(key, name, extra) {
+  const e = { t: now(), ...extra };
+  if (capitalise(key) !== name) e.name = name;   // only when it cannot be derived
+  return e;
+}
 function recentNames(s, cap = 40) {
-  return Object.values(s.history || {}).filter((e) => !e.hidden).sort((a, b) => b.t - a.t).slice(0, cap).map((e) => e.name); }
+  return Object.entries(s.history || {}).filter(([, e]) => !e.hidden)
+    .sort((a, b) => b[1].t - a[1].t).slice(0, cap).map(([k, e]) => histName(k, e)); }
 // Forgetting a suggestion is a hidden-tombstone (LWW by t), so the "forget"
 // wins over other devices' copies instead of being resurrected on merge.
-function forgetName(s, name) { const key = name.toLowerCase(); const cur = (s.history || {})[key];
+function forgetName(s, name) { const key = name.toLowerCase();
   return { v: 1, items: s.items, settings: s.settings || {},
-    history: { ...(s.history || {}), [key]: { name: cur ? cur.name : name, t: now(), hidden: true } } }; }
+    history: { ...(s.history || {}), [key]: { t: now(), hidden: true } } }; }
 function rememberName(s, name) { const key = name.toLowerCase();
   return { v: 1, items: s.items, settings: s.settings || {},
-    history: { ...(s.history || {}), [key]: { name, t: now() } } }; }
+    history: { ...(s.history || {}), [key]: COMPACT_WRITES ? historyEntry(key, name) : { name, t: now() } } }; }
 function setSetting(s, c, key, value) {
   return { v: 1, items: s.items, history: s.history || {},
     settings: { ...(s.settings || {}), [key]: reg(value, c) } }; }
@@ -687,7 +800,7 @@ function makeCipher(sk) { const pubkey = getPublicKey(sk);
     encrypt(state) { const j = JSON.stringify(state);
       if (new TextEncoder().encode(j).length > MAX_PLAINTEXT_BYTES) throw new Error('too large'); return nip44v2.encrypt(j, ck); },
     decrypt(content) { const p = JSON.parse(nip44v2.decrypt(content, ck));
-      if (p?.v !== 1 || typeof p.items !== 'object') throw new Error('bad payload'); return p; } }; }
+      if (p?.v !== 1 || typeof p.items !== 'object') throw new Error('bad payload'); return hydrateState(p); } }; }
 
 /* --- sync: subscribe → decrypt → merge → republish -----------------------
  *  1. never publish unmerged state (events replace-by-newest at the relay)
@@ -754,7 +867,7 @@ class ListSync {
     this.state = next; this.dirty = true; this.opts.onState(this.state); this._persist(); this._schedule(); }
   _schedule(delay = 800) { clearTimeout(this.debounce); this.debounce = setTimeout(() => this._flush(), delay); this.opts.onStatus?.({ pending: true }); }
   async _flush() { if (this.publishing || !this.dirty) return; this.publishing = true; this.dirty = false;
-    this.state = fitToCap(pruneTombstones(this.state)); const snapshot = this.state;
+    this.state = fitToCap(pruneTombstones(purgeOldChecked(this.state))); const snapshot = this.state;
     try {
       const tmpl = { kind: LIST_KIND, created_at: Math.max(Math.floor(Date.now() / 1000), this.lastCreatedAt + 1),
         tags: [['d', this.dTag]], content: this.cipher.encrypt(snapshot) };
@@ -874,7 +987,7 @@ async function adopt(skHex) {
       // number on screen won't match the one that decides whether it publishes.
       // Computed once: this runs on every edit and every remote event, and
       // prune+fit is the most expensive thing in the handler.
-      const publishable = fitToCap(pruneTombstones(st));
+      const publishable = fitToCap(pruneTombstones(purgeOldChecked(st)));
       store.set({ items: visibleItems(st), suggestions: recentNames(st),
         sizeBytes: stateBytes(publishable), itemsOver: itemsOverCap(publishable),
         recipesUrl: safeExternalUrl(readSetting(st, RECIPES_URL_KEY)) });
