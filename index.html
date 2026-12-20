@@ -11,6 +11,23 @@
 <link rel="manifest" href="manifest.webmanifest" />
 <link rel="apple-touch-icon" href="apple-touch-icon.png" />
 <title>Pantry</title>
+
+<!-- So a share link arrives in WhatsApp or Signal as a card with a name on
+     it, rather than as a bare wall of characters. A sixty-character random
+     string with nothing around it reads as something to be wary of, and the
+     fix for that is framing rather than a shorter key.
+
+     The scraper that fetches this never sees the #k= fragment — browsers do
+     not send one — so the card is the same for everybody and the key is not
+     involved. Absolute URLs because scrapers vary on resolving relative
+     ones; they are the thing to change if this ever moves domain. -->
+<meta property="og:type" content="website" />
+<meta property="og:site_name" content="Pantry" />
+<meta property="og:title" content="Pantry" />
+<meta property="og:description" content="A shared shopping list anyone you shop with can add to. Tap to open — no account, nothing to sign up for." />
+<meta property="og:url" content="https://pantrylist.net/" />
+<meta property="og:image" content="https://pantrylist.net/icon-512.png" />
+<meta name="twitter:card" content="summary" />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,500;12..96,600;12..96,700&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet" />
