@@ -52,9 +52,26 @@
   @media (prefers-reduced-motion:reduce){ *,*::before,*::after{ animation-duration:.001ms!important; transition-duration:.001ms!important; } }
 
   .mark { display:grid; place-items:center; background:var(--pen); color:#fff; border-radius:14px; transform:rotate(-5deg); }
-  .boot { min-height:100dvh; display:grid; place-items:center; }
-  .boot .mark { width:52px; height:52px; font-size:1.5rem; animation:tilt 1.4s ease-in-out infinite alternate; }
-  @keyframes tilt { from{transform:rotate(-5deg);} to{transform:rotate(5deg);} }
+  .boot { min-height:100dvh; position:relative; display:grid; place-items:center; }
+  .boot-mark { width:90px; height:90px; border-radius:22px; background:var(--pen);
+    display:grid; place-items:center; transform:rotate(0deg);
+    animation:settle 900ms 460ms cubic-bezier(.25,.8,.3,1) both; }
+  .boot-mark svg { width:58px; height:58px; fill:none; stroke:#fff; stroke-width:5.5;
+    stroke-linecap:round; stroke-linejoin:round;
+    stroke-dasharray:34; stroke-dashoffset:34;
+    animation:draw 620ms 140ms cubic-bezier(.2,.7,.3,1) forwards; }
+  /* The wordmark sits where Android put the app name, so it does not jump. */
+  .boot-word { position:absolute; bottom:5.4dvh; margin:0; font-size:1rem; color:var(--ink);
+    animation:bootfade 520ms 420ms ease both; }
+  @keyframes draw { to { stroke-dashoffset:0; } }
+  @keyframes settle { from { transform:rotate(0deg); } to { transform:rotate(-5deg); } }
+  @keyframes bootfade { from { opacity:0; } to { opacity:1; } }
+  /* Settled state, with nothing moving, for anyone who asked for that. */
+  @media (prefers-reduced-motion:reduce) {
+    .boot-mark { animation:none; transform:rotate(-5deg); }
+    .boot-mark svg { animation:none; stroke-dashoffset:0; }
+    .boot-word { animation:none; }
+  }
 
   /* welcome */
   .wrap { max-width:26rem; margin:0 auto; padding:2.4rem 1.4rem 3rem; display:flex; flex-direction:column; gap:.9rem; }
@@ -229,7 +246,7 @@
 </style>
 </head>
 <body>
-<div id="app"><div class="boot"><span class="mark">✓</span></div></div>
+<div id="app"><div class="boot"><div class="boot-mark"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M13 25.5 L20.5 33 L35 15"/></svg></div><p class="boot-word">Pantry</p></div></div>
 
 <!-- If the app never boots (file:// , a preview, or no connection), say so. -->
 <script>
@@ -1643,7 +1660,7 @@ function ScanSheet() {
 
 function App() {
   const s = useStore();
-  if (s.screen === 'loading') return html`<div class="boot"><span class="mark">✓</span></div>`;
+  if (s.screen === 'loading') return html`<div class="boot"><div class="boot-mark"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M13 25.5 L20.5 33 L35 15"/></svg></div><p class="boot-word">Pantry</p></div>`;
   if (s.screen === 'welcome') return html`<div><${Welcome} />${s.scanOpen && html`<${ScanSheet} />`}<${Toast} /></div>`;
   return html`<div><${ListView} />${s.sheetOpen && html`<${ListsSheet} />`}${s.helpOpen && html`<${Help} />`}${s.shareOpen && html`<${ShareSheet} />`}${s.scanOpen && html`<${ScanSheet} />`}<${Toast} /></div>`;
 }
