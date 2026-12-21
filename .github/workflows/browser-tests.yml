@@ -30,4 +30,4 @@ jobs:
         run: bash tests/run.sh
 
       - name: Browser sync tests
-        run: node tests/browser-sync.test.mjs
+        run: node tests/browser-sync.mjs

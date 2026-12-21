@@ -12,11 +12,12 @@
  * are deterministic, and never touch anyone else's infrastructure. The only
  * change made to the app under test is the relay list.
  *
- * Playwright is needed, which the rest of the suite does not use, so this
- * skips cleanly when it is absent and runs in CI where it is installed:
+ * Deliberately not named *.test.mjs: tests/run.sh globs that pattern, and
+ * this needs Playwright, which that suite does not. It skips cleanly when
+ * Playwright is absent and runs in CI, where it is installed:
  *
  *   npm i -D playwright && npx playwright install --with-deps chromium
- *   node tests/browser-sync.test.mjs
+ *   node tests/browser-sync.mjs
  */
 import { createServer } from 'node:http';
 import { readFileSync, existsSync } from 'node:fs';
@@ -76,23 +77,53 @@ const READ_SK = `async () => {
   return hh[0].sk;
 }`;
 
+/* Wait for a condition rather than for a duration. A fixed sleep passes on a
+ * quiet machine and fails on a busy one, which is exactly how the first run of
+ * this file behaved: green on a PR, red on main minutes later. */
+async function until(label, fn, { timeout = 20_000, every = 200 } = {}) {
+  const deadline = Date.now() + timeout;
+  let last;
+  for (;;) {
+    try { if (await fn()) return; } catch (e) { last = e; }
+    if (Date.now() > deadline) {
+      throw new Error(`timed out after ${timeout}ms waiting for ${label}`
+        + (last ? ` (last error: ${last.message})` : ''));
+    }
+    await new Promise((r) => setTimeout(r, every));
+  }
+}
+
+/* The app has mounted when the boot screen is gone, not after N milliseconds. */
+const mounted = (pg) => pg.waitForFunction(
+  () => window.__booted === true && !document.querySelector('.boot'), null, { timeout: 30_000 });
+
 async function newDevice(browser, origin, hash = '') {
   const ctx = await browser.newContext();          // its own storage, like a second phone
   const pg = await ctx.newPage();
   pg.errors = [];
   pg.on('pageerror', (e) => pg.errors.push(String(e)));
   await pg.goto(origin + '/index.html' + hash, { waitUntil: 'load' });
-  await pg.waitForTimeout(1500);
+  await mounted(pg);
   return pg;
 }
 
 async function addItem(pg, name) {
   await pg.locator('input').first().fill(name);
   await pg.keyboard.press('Enter');
-  await pg.waitForTimeout(1100);
+  await until(`"${name}" to appear on the device that added it`,
+    async () => (await items(pg)).includes(name));
 }
 
 const items = (pg) => pg.$$eval('.row .name', (els) => els.map((e) => e.textContent.trim()));
+
+/* Sync is asynchronous and the app also refreshes on reload, so poll for the
+ * expected state and nudge with a reload rather than guessing a duration. */
+async function untilSynced(pg, label, fn, tries = 6) {
+  for (let i = 0; i < tries; i++) {
+    try { return await until(label, fn, { timeout: 4000 }); } catch (e) { if (i === tries - 1) throw e; }
+    await pg.reload(); await mounted(pg);
+  }
+}
 
 const shareHash = async (pg) => '#k=' + await pg.evaluate(`(async () => {
   const sk = await (${READ_SK})();
@@ -117,27 +148,28 @@ const newest = () => [...relay.stored.values()].sort((a, b) => b.created_at - a.
 console.log('\ntwo devices, one household, through a relay');
 
 const A = await newDevice(browser, site.origin);
-await A.click('text=Start the list');
-await A.waitForTimeout(1500);
+await A.locator('text=Start the list').click();      // auto-waits for the control
+await until('the list screen', async () => A.locator('.add input').count().then((n) => n > 0));
 await addItem(A, 'Oat milk');
 const B = await newDevice(browser, site.origin, await shareHash(A));
 
 await check('a second device joining by link sees the first device\u2019s list', async () => {
-  const names = await items(B);
-  assert.ok(names.includes('Oat milk'), `B sees ${JSON.stringify(names)}`);
+  await untilSynced(B, 'Oat milk on B', async () => (await items(B)).includes('Oat milk'));
 });
 
 await check('an item added on the second device reaches the first', async () => {
   await addItem(B, 'Baklava');
-  await A.reload(); await A.waitForTimeout(2000);
-  const names = await items(A);
-  assert.ok(names.includes('Baklava'), `A sees ${JSON.stringify(names)}`);
+  await untilSynced(A, 'Baklava on A', async () => (await items(A)).includes('Baklava'));
 });
 
 await check('concurrent adds on both devices both survive', async () => {
   await Promise.all([addItem(A, 'Celery'), addItem(B, 'Mushroom')]);
-  await A.reload(); await B.reload();
-  await A.waitForTimeout(2200); await B.waitForTimeout(2200);
+  const both = (pg) => async () => {
+    const got = (await items(pg)).filter((n) => n === 'Celery' || n === 'Mushroom').sort();
+    return got.length === 2;
+  };
+  await untilSynced(A, 'both items on A', both(A));
+  await untilSynced(B, 'both items on B', both(B));
   const a = (await items(A)).filter((n) => n === 'Celery' || n === 'Mushroom').sort();
   const b = (await items(B)).filter((n) => n === 'Celery' || n === 'Mushroom').sort();
   assert.deepEqual(a, ['Celery', 'Mushroom'], `A has ${JSON.stringify(a)}`);
@@ -163,7 +195,11 @@ await check('every event is kind 30078 carrying only a d tag', () => {
 
 await check('a deleted item travels as a slim tombstone, not a whole item', async () => {
   await A.locator('.row', { hasText: 'Baklava' }).locator('.del').click();
-  await A.waitForTimeout(1800);
+  await until('Baklava to leave the list', async () => !(await items(A)).includes('Baklava'));
+  await until('the deletion to reach the relay', async () => {
+    const st = await decryptStored(A, newest().content);
+    return Object.values(st.items).some((i) => i.deleted?.v);
+  });
   const state = await decryptStored(A, newest().content);
   const tombs = Object.values(state.items).filter((i) => i.deleted?.v);
   assert.equal(tombs.length, 1, 'there should be exactly one tombstone');
@@ -178,13 +214,12 @@ console.log('\nwhen the relay goes away');
 
 await check('an edit made while the relay is dark arrives once it is back', async () => {
   relay.setOffline(true);
-  await addItem(A, 'Piping bag');
-  await A.waitForTimeout(1200);
+  await addItem(A, 'Piping bag');                    // lands locally, cannot reach the relay
   relay.setOffline(false);
-  await A.reload(); await A.waitForTimeout(2500);
-  const state = await decryptStored(A, newest().content);
-  const names = Object.values(state.items).map((i) => i.name?.v);
-  assert.ok(names.includes('Piping bag'), `the relay holds ${JSON.stringify(names)}`);
+  await untilSynced(A, 'Piping bag to reach the relay', async () => {
+    const st = await decryptStored(A, newest().content);
+    return Object.values(st.items).some((i) => i.name?.v === 'Piping bag');
+  });
 });
 
 await check('neither device threw an error for the whole run', () => {
