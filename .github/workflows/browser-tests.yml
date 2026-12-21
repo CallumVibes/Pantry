@@ -1,0 +1,33 @@
+# The browser-driven sync tests, which need Playwright and so cannot run as
+# part of tests/run.sh (that suite is deliberately dependency-free).
+#
+# They drive the real app in two browser profiles against the in-process mock
+# relay in tests/mock-relay.mjs, which is itself dependency-free.
+name: Browser sync tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install Playwright
+        run: |
+          npm install --no-save --no-audit --no-fund playwright@1.49.1
+          npx playwright install --with-deps chromium
+
+      - name: Pure-logic suite
+        run: bash tests/run.sh
+
+      - name: Browser sync tests
+        run: node tests/browser-sync.test.mjs
