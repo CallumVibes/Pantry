@@ -1209,7 +1209,21 @@ async function maybeHintGotIt() {
 }
 
 /* --- UI ------------------------------------------------------------------- */
-function useStore() { const [s, setS] = useState(store.get()); useEffect(() => store.sub(setS), []); return s; }
+function useStore() {
+  const [s, setS] = useState(store.get());
+  useEffect(() => {
+    const unsub = store.sub(setS);
+    // The store can change between this component's first render and this
+    // effect running, and such an update would otherwise be lost entirely:
+    // too late for the captured initial value, too early for a subscriber.
+    // boot() lands in that window on a fast cold start, so the welcome
+    // screen never arrived and the app sat on the boot screen for good --
+    // with no recovery, since __bootTimer was already cleared.
+    if (store.get() !== s) setS(store.get());
+    return unsub;
+  }, []);
+  return s;
+}
 
 function Toast() {
   const s = useStore();
