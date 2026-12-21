@@ -16,13 +16,15 @@
  * Bump CACHE_VERSION to force clients onto a new app shell.
  */
 
-const CACHE_VERSION = 'v34';
+const CACHE_VERSION = 'v35';
 const SHELL = `shell-${CACHE_VERSION}`;
 const RUNTIME = `runtime-${CACHE_VERSION}`;
 
 // Resolve relative to the SW's own scope so this works under a subpath
 // (e.g. GitHub Pages: /repo/).
 const SHELL_ASSETS = [
+  './vendor/deps.js',
+  './vendor/jsqr.js',
   './',
   './index.html',
   './manifest.webmanifest',

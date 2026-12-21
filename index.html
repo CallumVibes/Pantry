@@ -265,16 +265,7 @@
 </script>
 
 <script type="module">
-import { h, render } from 'https://esm.sh/preact@10.23.1';
-import { useState, useEffect, useRef } from 'https://esm.sh/preact@10.23.1/hooks?deps=preact@10.23.1';
-import htm from 'https://esm.sh/htm@3.1.1';
-import { SimplePool } from 'https://esm.sh/nostr-tools@2.10.4/pool';
-import { finalizeEvent, getPublicKey, generateSecretKey } from 'https://esm.sh/nostr-tools@2.10.4/pure';
-import * as nip19 from 'https://esm.sh/nostr-tools@2.10.4/nip19';
-import { v2 as nip44v2 } from 'https://esm.sh/nostr-tools@2.10.4/nip44';
-import { sha256 } from 'https://esm.sh/@noble/hashes@1.4.0/sha256';
-import { bytesToHex, hexToBytes, utf8ToBytes } from 'https://esm.sh/@noble/hashes@1.4.0/utils';
-import QRCode from 'https://esm.sh/qrcode@1.5.4';
+import { h, render, useState, useEffect, useRef, htm, SimplePool, finalizeEvent, getPublicKey, generateSecretKey, nip19, nip44v2, sha256, bytesToHex, hexToBytes, utf8ToBytes, QRCode } from './vendor/deps.js';
 
 window.__booted = true;
 clearTimeout(window.__bootTimer);
@@ -1611,7 +1602,7 @@ function ScanSheet() {
     (async () => {
       if (!window.isSecureContext) { setErr('The camera needs a secure (https) page.'); return; }
       try {
-        jsQR = (await import('https://esm.sh/jsqr@1.4.0')).default;
+        jsQR = (await import('./vendor/jsqr.js')).default;
         stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } } });
         if (!alive) { stream.getTracks().forEach((t) => t.stop()); return; }
         const v = video.current; v.srcObject = stream; v.setAttribute('playsinline', 'true'); v.muted = true;
