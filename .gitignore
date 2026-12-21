@@ -1,0 +1,4 @@
+# Only ever present while vendor/build.mjs runs in CI.
+node_modules/
+package.json
+package-lock.json
