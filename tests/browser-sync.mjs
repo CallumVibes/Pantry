@@ -19,102 +19,14 @@
  *   npm i -D playwright && npx playwright install --with-deps chromium
  *   node tests/browser-sync.mjs
  */
-import { createServer } from 'node:http';
-import { readFileSync, existsSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { dirname, join, extname } from 'node:path';
 import assert from 'node:assert/strict';
 import { startMockRelay } from './mock-relay.mjs';
+import {
+  serve, until, mounted, newDevice, items, addItem, startList, reporter, loadPlaywright,
+} from './browser-helpers.mjs';
 
-const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-
-let chromium;
-try { ({ chromium } = await import('playwright')); }
-catch {
-  console.log('\n  skipped: Playwright is not installed.');
-  console.log('  npm i -D playwright && npx playwright install --with-deps chromium\n');
-  process.exit(0);
-}
-
-let failures = 0;
-const check = async (name, fn) => {
-  try { await fn(); console.log(`  ok   ${name}`); }
-  catch (e) { failures++; console.log(`  FAIL ${name}\n       ${e.message}`); }
-};
-
-/* ---- serve the app, pointed at the mock relay -------------------------- */
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript',
-  '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png' };
-
-function serve(relayUrl) {
-  const server = createServer((req, res) => {
-    const path = decodeURIComponent(req.url.split('?')[0]);
-    const file = join(root, path === '/' ? 'index.html' : path);
-    if (!file.startsWith(root) || !existsSync(file)) { res.writeHead(404); return res.end(); }
-    let body = readFileSync(file);
-    if (file.endsWith('index.html')) {
-      const before = body.toString('utf8');
-      const after = before.replace(/const DEFAULT_RELAYS = \[[^\]]*\]/,
-        `const DEFAULT_RELAYS = ['${relayUrl}']`);
-      if (after === before) throw new Error('could not point DEFAULT_RELAYS at the mock relay');
-      body = Buffer.from(after, 'utf8');
-    }
-    res.writeHead(200, { 'content-type': TYPES[extname(file)] || 'application/octet-stream' });
-    res.end(body);
-  });
-  return new Promise((r) => server.listen(0, '127.0.0.1', () => r({
-    origin: `http://127.0.0.1:${server.address().port}`,
-    close: () => new Promise((d) => server.close(d)),
-  })));
-}
-
-/* ---- driving the app --------------------------------------------------- */
-// The app's own storage, so the test reads the household key the way the app
-// wrote it rather than guessing.
-const READ_SK = `async () => {
-  const db = await new Promise((r) => { const q = indexedDB.open('shoppinglist'); q.onsuccess = () => r(q.result); });
-  const hh = await new Promise((r) => { const q = db.transaction('meta').objectStore('meta').get('households'); q.onsuccess = () => r(q.result); });
-  return hh[0].sk;
-}`;
-
-/* Wait for a condition rather than for a duration. A fixed sleep passes on a
- * quiet machine and fails on a busy one, which is exactly how the first run of
- * this file behaved: green on a PR, red on main minutes later. */
-async function until(label, fn, { timeout = 20_000, every = 200 } = {}) {
-  const deadline = Date.now() + timeout;
-  let last;
-  for (;;) {
-    try { if (await fn()) return; } catch (e) { last = e; }
-    if (Date.now() > deadline) {
-      throw new Error(`timed out after ${timeout}ms waiting for ${label}`
-        + (last ? ` (last error: ${last.message})` : ''));
-    }
-    await new Promise((r) => setTimeout(r, every));
-  }
-}
-
-/* The app has mounted when the boot screen is gone, not after N milliseconds. */
-const mounted = (pg) => pg.waitForFunction(
-  () => window.__booted === true && !document.querySelector('.boot'), null, { timeout: 30_000 });
-
-async function newDevice(browser, origin, hash = '') {
-  const ctx = await browser.newContext();          // its own storage, like a second phone
-  const pg = await ctx.newPage();
-  pg.errors = [];
-  pg.on('pageerror', (e) => pg.errors.push(String(e)));
-  await pg.goto(origin + '/index.html' + hash, { waitUntil: 'load' });
-  await mounted(pg);
-  return pg;
-}
-
-async function addItem(pg, name) {
-  await pg.locator('input').first().fill(name);
-  await pg.keyboard.press('Enter');
-  await until(`"${name}" to appear on the device that added it`,
-    async () => (await items(pg)).includes(name));
-}
-
-const items = (pg) => pg.$$eval('.row .name', (els) => els.map((e) => e.textContent.trim()));
+const chromium = await loadPlaywright();
+const { check, done } = reporter();
 
 /* Sync is asynchronous and the app also refreshes on reload, so poll for the
  * expected state and nudge with a reload rather than guessing a duration. */
@@ -124,6 +36,14 @@ async function untilSynced(pg, label, fn, tries = 6) {
     await pg.reload(); await mounted(pg);
   }
 }
+
+// The app's own storage, so the test reads the household key the way the app
+// wrote it rather than guessing.
+const READ_SK = `async () => {
+  const db = await new Promise((r) => { const q = indexedDB.open('shoppinglist'); q.onsuccess = () => r(q.result); });
+  const hh = await new Promise((r) => { const q = db.transaction('meta').objectStore('meta').get('households'); q.onsuccess = () => r(q.result); });
+  return hh[0].sk;
+}`;
 
 const shareHash = async (pg) => '#k=' + await pg.evaluate(`(async () => {
   const sk = await (${READ_SK})();
@@ -148,8 +68,7 @@ const newest = () => [...relay.stored.values()].sort((a, b) => b.created_at - a.
 console.log('\ntwo devices, one household, through a relay');
 
 const A = await newDevice(browser, site.origin);
-await A.locator('text=Start the list').click();      // auto-waits for the control
-await until('the list screen', async () => A.locator('.add input').count().then((n) => n > 0));
+await startList(A);
 await addItem(A, 'Oat milk');
 const B = await newDevice(browser, site.origin, await shareHash(A));
 
@@ -227,5 +146,4 @@ await check('neither device threw an error for the whole run', () => {
 });
 
 await browser.close(); await site.close(); await relay.close();
-console.log(failures ? `\n${failures} failing\n` : '\nall passing\n');
-process.exit(failures ? 1 : 0);
+done();

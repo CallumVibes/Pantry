@@ -31,3 +31,6 @@ jobs:
 
       - name: Browser sync tests
         run: node tests/browser-sync.mjs
+
+      - name: Browser storage and service worker tests
+        run: node tests/browser-storage.mjs
