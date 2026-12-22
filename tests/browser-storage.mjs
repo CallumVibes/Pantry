@@ -25,14 +25,15 @@ const chromium = await loadPlaywright();
 const { check, done } = reporter();
 
 // Read the decrypted snapshot store directly -- this is the whole point.
-const SNAPSHOTS = `async () => {
+// Passed as a real function, not a string: Node's evaluate() returns a
+// function-shaped string rather than calling it, which is how the first run
+// of this file got `undefined` back from every one of these.
+const snapshots = (pg) => pg.evaluate(async () => {
   const db = await new Promise((r) => { const q = indexedDB.open('shoppinglist'); q.onsuccess = () => r(q.result); });
-  const tx = db.transaction('lists');
-  const rows = await new Promise((r) => { const q = tx.objectStore('lists').getAll(); q.onsuccess = () => r(q.result); });
+  const rows = await new Promise((r) => { const q = db.transaction('lists').objectStore('lists').getAll(); q.onsuccess = () => r(q.result); });
   const keys = await new Promise((r) => { const q = db.transaction('lists').objectStore('lists').getAllKeys(); q.onsuccess = () => r(q.result); });
   return { count: keys.length, keys, blob: JSON.stringify(rows) };
-}`;
-const snapshots = (pg) => pg.evaluate(SNAPSHOTS);
+});
 
 const openSheet = async (pg) => {
   await pg.locator('.brand').click();
