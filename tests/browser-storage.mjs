@@ -136,7 +136,9 @@ await check('the QR generator is not fetched at startup', async () => {
 
 await check('opening the share sheet fetches it and draws a real QR', async () => {
   const pg = globalThis.__sharePage;
-  await pg.locator('text=Share').click();
+  // The header button specifically: a "save this link" banner can also be on
+  // screen with its own Share button, and the open sheet adds a third match.
+  await pg.locator('button.share').click();
   await until('a QR image with pixels in it', async () => {
     const img = await pg.$$eval('img', (els) => els
       .map((e) => ({ src: (e.src || '').slice(0, 15), w: e.naturalWidth }))
