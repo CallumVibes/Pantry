@@ -75,28 +75,43 @@ function bundle() {
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
   + '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';   // asks for woff2
 
-async function vendorFonts(html) {
-  const link = html.match(/<link href="(https:\/\/fonts\.googleapis\.com\/css2\?[^"]+)" rel="stylesheet"\s*\/?>/);
-  if (!link) { console.log('no Google Fonts link found; leaving fonts alone'); return null; }
-  console.log('fetching', link[1].slice(0, 70) + '...');
-  const res = await fetch(link[1], { headers: { 'User-Agent': UA } });
+// The request the app used to make at runtime. Kept here, next to DEPS,
+// because once the fonts are vendored the <link> is gone from index.html and
+// a re-run has nothing left to read -- which is exactly how the first re-run
+// precached nothing. Change the families or weights here and re-run.
+const FONTS_CSS_URL = 'https://fonts.googleapis.com/css2'
+  + '?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,500;12..96,600;12..96,700'
+  + '&family=Space+Mono:wght@400;700&display=swap';
+
+async function vendorFonts() {
+  console.log('fetching', FONTS_CSS_URL.slice(0, 72) + '...');
+  const res = await fetch(FONTS_CSS_URL, { headers: { 'User-Agent': UA } });
   if (!res.ok) throw new Error(`Google Fonts returned ${res.status}`);
   let css = await res.text();
   if (!css.includes('woff2')) throw new Error('got no woff2 back -- check the User-Agent');
 
   mkdirSync(join(root, 'vendor/fonts'), { recursive: true });
-  const urls = [...new Set([...css.matchAll(/url\((https:\/\/fonts\.gstatic\.com\/[^)]+\.woff2)\)/g)].map((m) => m[1]))];
-  console.log(`downloading ${urls.length} font files`);
-  const local = new Map();
-  for (const u of urls) {
+  // Google's filenames are hashed and say nothing about which subset they
+  // are -- that only appears in the comment above each @font-face. Reading
+  // the filename instead is how the first attempt precached nothing at all.
+  const blocks = [...css.matchAll(/\/\*\s*([a-z-]+)\s*\*\/\s*@font-face\s*\{[^}]*?url\((https:\/\/fonts\.gstatic\.com\/[^)]+\.woff2)\)[^}]*\}/g)];
+  if (!blocks.length) throw new Error('could not pair any @font-face block with a subset and a url');
+  const urls = new Map();                       // url -> subset
+  for (const [, subset, url] of blocks) if (!urls.has(url)) urls.set(url, subset);
+  console.log(`downloading ${urls.size} font files`);
+  const local = [];
+  for (const [u, subset] of urls) {
     const name = u.split('/').slice(-3).join('-').replace(/[^\w.-]/g, '_');
     const r = await fetch(u, { headers: { 'User-Agent': UA } });
     if (!r.ok) throw new Error(`${u} returned ${r.status}`);
     writeFileSync(join(root, 'vendor/fonts', name), Buffer.from(await r.arrayBuffer()));
-    local.set(u, `vendor/fonts/${name}`);
+    const rel = `vendor/fonts/${name}`;
+    css = css.split(`url(${u})`).join(`url(${rel})`);
+    local.push({ path: rel, subset });
   }
-  for (const [u, rel] of local) css = css.split(`url(${u})`).join(`url(${rel})`);
-  return { css: css.trim(), files: [...local.values()] };
+  const bySubset = local.reduce((a, f) => ({ ...a, [f.subset]: (a[f.subset] || 0) + 1 }), {});
+  console.log('subsets:', JSON.stringify(bySubset));
+  return { css: css.trim(), files: local };
 }
 
 /* ---- 2. point index.html at the bundles -------------------------------- */
@@ -138,7 +153,10 @@ function rewriteSw(sw, fontFiles = []) {
   // cold start, not download, and jsqr has always been in the shell. The
   // latin font subsets go in too so an offline first visit renders in the
   // right typeface; the rarer subsets stay same-origin but runtime-cached.
-  const latin = fontFiles.filter((f) => /latin/i.test(f)).map((f) => './' + f);
+  const latin = fontFiles.filter((f) => f.subset === 'latin' || f.subset === 'latin-ext')
+    .map((f) => './' + f.path);
+  if (fontFiles.length && !latin.length)
+    throw new Error('no latin font files were identified -- an offline first visit would fall back');
   for (const f of ['./vendor/deps.js', './vendor/jsqr.js', './vendor/qrcode.js', ...latin]) {
     if (!sw.includes(`'${f}'`)) {
       sw = sw.replace(/(\n\s*)('\.\/sw\.js',|'\.\/index\.html',|'\.\/',)/,
@@ -178,7 +196,10 @@ function verify() {
   if (existsSync(fontDir)) {
     const n = readdirSync(fontDir).filter((f) => f.endsWith('.woff2')).length;
     if (!n) throw new Error('vendor/fonts holds no woff2 files');
-    console.log(`fonts: ${n} woff2 files vendored`);
+    const sw = read('sw.js');
+    const precached = readdirSync(fontDir).filter((f) => sw.includes(f)).length;
+    if (!precached) throw new Error('no font file reached the service worker shell');
+    console.log(`fonts: ${n} vendored, ${precached} precached`);
   }
   // The inline module must still parse once its imports are stripped.
   const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)[1];
@@ -189,7 +210,7 @@ function verify() {
 if (CHECK) { verify(); process.exit(0); }
 
 bundle();
-const fonts = await vendorFonts(read('index.html'));
+const fonts = await vendorFonts();
 write('index.html', rewriteIndex(read('index.html'), fonts));
 write('sw.js', rewriteSw(read('sw.js'), fonts ? fonts.files : []));
 verify();
