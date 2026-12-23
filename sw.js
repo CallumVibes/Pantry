@@ -16,7 +16,7 @@
  * Bump CACHE_VERSION to force clients onto a new app shell.
  */
 
-const CACHE_VERSION = 'v36';
+const CACHE_VERSION = 'v37';
 const SHELL = `shell-${CACHE_VERSION}`;
 const RUNTIME = `runtime-${CACHE_VERSION}`;
 
@@ -25,6 +25,7 @@ const RUNTIME = `runtime-${CACHE_VERSION}`;
 const SHELL_ASSETS = [
   './vendor/deps.js',
   './vendor/jsqr.js',
+  './vendor/qrcode.js',
   './',
   './index.html',
   './manifest.webmanifest',

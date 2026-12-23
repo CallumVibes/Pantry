@@ -120,6 +120,36 @@ await check('a removed list does not come back after a reload', async () => {
   await pg.ctx.close();
 });
 
+console.log('\nthe lazy bundles load only when they are wanted');
+
+await check('the QR generator is not fetched at startup', async () => {
+  const asked = [];
+  const pg = await newDevice(browser, site.origin);
+  pg.on('request', (r) => asked.push(new URL(r.url()).pathname));
+  await startList(pg);
+  await addItem(pg, 'Oat milk');
+  assert.ok(!asked.includes('/vendor/qrcode.js'),
+    'qrcode.js was requested before the share sheet was opened');
+  pg.__asked = asked;
+  globalThis.__sharePage = pg;
+});
+
+await check('opening the share sheet fetches it and draws a real QR', async () => {
+  const pg = globalThis.__sharePage;
+  // The header button specifically: a "save this link" banner can also be on
+  // screen with its own Share button, and the open sheet adds a third match.
+  await pg.locator('button.share').click();
+  await until('a QR image with pixels in it', async () => {
+    const img = await pg.$$eval('img', (els) => els
+      .map((e) => ({ src: (e.src || '').slice(0, 15), w: e.naturalWidth }))
+      .find((e) => e.src.startsWith('data:image')));
+    return !!img && img.w > 100;
+  });
+  assert.ok(pg.__asked.includes('/vendor/qrcode.js'),
+    'the share sheet drew a QR without ever fetching the generator');
+  await pg.ctx.close();
+});
+
 console.log('\nthe service worker');
 
 const sw = await newDevice(browser, site.origin);

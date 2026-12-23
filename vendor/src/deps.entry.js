@@ -9,4 +9,3 @@ export * as nip19 from 'nostr-tools/nip19';
 export { v2 as nip44v2 } from 'nostr-tools/nip44';
 export { sha256 } from '@noble/hashes/sha256';
 export { bytesToHex, hexToBytes, utf8ToBytes } from '@noble/hashes/utils';
-export { default as QRCode } from 'qrcode';

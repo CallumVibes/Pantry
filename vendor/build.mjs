@@ -9,7 +9,7 @@
  *   node vendor/build.mjs          # bundle and rewrite
  *   node vendor/build.mjs --check  # verify the tree is vendored, change nothing
  */
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -32,7 +32,11 @@ const ESBUILD = '0.24.0';
 // them. If you add an import, add it here and to vendor/src/deps.entry.js.
 const NAMES = ['h', 'render', 'useState', 'useEffect', 'useRef', 'htm',
   'SimplePool', 'finalizeEvent', 'getPublicKey', 'generateSecretKey', 'nip19',
-  'nip44v2', 'sha256', 'bytesToHex', 'hexToBytes', 'utf8ToBytes', 'QRCode'];
+  'nip44v2', 'sha256', 'bytesToHex', 'hexToBytes', 'utf8ToBytes'];
+// Loaded on demand, not at startup. qrcode is only wanted once the share
+// sheet opens and jsqr only once the camera does, and together they are more
+// than half of what a cold start would otherwise parse.
+const LAZY = ['jsqr', 'qrcode'];
 
 const VENDOR_IMPORT = `import { ${NAMES.join(', ')} } from './vendor/deps.js';`;
 const JSQR_IMPORT = "(await import('./vendor/jsqr.js')).default";
@@ -49,18 +53,54 @@ function bundle() {
              ...specs, `esbuild@${ESBUILD}`]);
 
   mkdirSync(join(root, 'vendor'), { recursive: true });
-  for (const [entry, out] of [['deps', 'deps'], ['jsqr', 'jsqr']]) {
+  for (const [entry, out] of [['deps', 'deps'], ...LAZY.map((n) => [n, n])]) {
     console.log('bundling', entry);
     sh('npx', ['--no-install', 'esbuild', `vendor/src/${entry}.entry.js`,
       '--bundle', '--format=esm', '--platform=browser', '--target=es2020',
-      '--minify', '--legal-comments=none',
+      '--minify', '--legal-comments=none', '--analyze',
       '--define:process.env.NODE_ENV="production"',
       `--outfile=vendor/${out}.js`]);
   }
 }
 
+/* ---- 1b. bring the web fonts in-origin ---------------------------------
+ * The Google Fonts <link> is render-blocking and points at two third-party
+ * hosts, so nothing paints until both answer. Measured locally, first paint
+ * went from ~276ms to ~52ms with it removed -- an extreme case, since this
+ * sandbox cannot reach Google at all, but the shape is real: a third party
+ * decides when the app paints. It also means an offline first visit falls
+ * back to system fonts, and that two Google origins see every user.
+ *
+ * Both families are OFL-licensed, so self-hosting is permitted. */
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+  + '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';   // asks for woff2
+
+async function vendorFonts(html) {
+  const link = html.match(/<link href="(https:\/\/fonts\.googleapis\.com\/css2\?[^"]+)" rel="stylesheet"\s*\/?>/);
+  if (!link) { console.log('no Google Fonts link found; leaving fonts alone'); return null; }
+  console.log('fetching', link[1].slice(0, 70) + '...');
+  const res = await fetch(link[1], { headers: { 'User-Agent': UA } });
+  if (!res.ok) throw new Error(`Google Fonts returned ${res.status}`);
+  let css = await res.text();
+  if (!css.includes('woff2')) throw new Error('got no woff2 back -- check the User-Agent');
+
+  mkdirSync(join(root, 'vendor/fonts'), { recursive: true });
+  const urls = [...new Set([...css.matchAll(/url\((https:\/\/fonts\.gstatic\.com\/[^)]+\.woff2)\)/g)].map((m) => m[1]))];
+  console.log(`downloading ${urls.length} font files`);
+  const local = new Map();
+  for (const u of urls) {
+    const name = u.split('/').slice(-3).join('-').replace(/[^\w.-]/g, '_');
+    const r = await fetch(u, { headers: { 'User-Agent': UA } });
+    if (!r.ok) throw new Error(`${u} returned ${r.status}`);
+    writeFileSync(join(root, 'vendor/fonts', name), Buffer.from(await r.arrayBuffer()));
+    local.set(u, `vendor/fonts/${name}`);
+  }
+  for (const [u, rel] of local) css = css.split(`url(${u})`).join(`url(${rel})`);
+  return { css: css.trim(), files: [...local.values()] };
+}
+
 /* ---- 2. point index.html at the bundles -------------------------------- */
-function rewriteIndex(src) {
+function rewriteIndex(src, fonts) {
   // Either state: the original esm.sh block, or an earlier vendored run.
   const esmBlock = /^import[^\n]*\bfrom\s*'https:\/\/esm\.sh\/[^\n]*\n(?:import[^\n]*\bfrom\s*'https:\/\/esm\.sh\/[^\n]*\n)*/m;
   const vendored = /^import \{[^}]*\} from '\.\/vendor\/deps\.js';\n/m;
@@ -75,12 +115,31 @@ function rewriteIndex(src) {
 
   if (/esm\.sh/.test(src.split('</script>')[0]))
     throw new Error('an esm.sh import survived the rewrite');
+
+  if (fonts) {
+    // Drop the two preconnects and the blocking stylesheet, and inline the
+    // rewritten @font-face rules so there is no extra request at all.
+    src = src.replace(/\n?<link rel="preconnect" href="https:\/\/fonts\.(googleapis|gstatic)\.com"[^>]*>/g, '')
+             .replace(/\n?<link href="https:\/\/fonts\.googleapis\.com\/css2\?[^"]+" rel="stylesheet"\s*\/?>/g, '');
+    if (/<link[^>]*fonts\.(googleapis|gstatic)\.com/.test(src))
+      throw new Error('a Google Fonts link survived the rewrite');
+    const block = /\/\* --- fonts: generated[^\n]*\n[\s\S]*?\/\* --- end fonts --- \*\//;
+    if (!block.test(src)) throw new Error('could not find the generated-fonts block in the stylesheet');
+    src = src.replace(block,
+      '/* --- fonts: generated by vendor/build.mjs, do not edit by hand --- */\n'
+      + fonts.css + '\n/* --- end fonts --- */');
+  }
   return src;
 }
 
 /* ---- 3. precache the bundles, and bump the worker ---------------------- */
-function rewriteSw(sw) {
-  for (const f of ['./vendor/deps.js', './vendor/jsqr.js']) {
+function rewriteSw(sw, fontFiles = []) {
+  // Lazy bundles are still precached -- the saving is parse time on every
+  // cold start, not download, and jsqr has always been in the shell. The
+  // latin font subsets go in too so an offline first visit renders in the
+  // right typeface; the rarer subsets stay same-origin but runtime-cached.
+  const latin = fontFiles.filter((f) => /latin/i.test(f)).map((f) => './' + f);
+  for (const f of ['./vendor/deps.js', './vendor/jsqr.js', './vendor/qrcode.js', ...latin]) {
     if (!sw.includes(`'${f}'`)) {
       sw = sw.replace(/(\n\s*)('\.\/sw\.js',|'\.\/index\.html',|'\.\/',)/,
         `$1'${f}',$1$2`);
@@ -96,7 +155,7 @@ function rewriteSw(sw) {
 
 /* ---- 4. refuse to ship something obviously broken ---------------------- */
 function verify() {
-  for (const f of ['vendor/deps.js', 'vendor/jsqr.js']) {
+  for (const f of ['vendor/deps.js', 'vendor/jsqr.js', 'vendor/qrcode.js']) {
     if (!existsSync(join(root, f))) throw new Error(`${f} was not produced`);
     const b = read(f);
     if (b.length < 10_000) throw new Error(`${f} is suspiciously small (${b.length} B)`);
@@ -109,6 +168,18 @@ function verify() {
   const html = read('index.html');
   if (html.includes('esm.sh/preact') || html.includes('esm.sh/nostr-tools'))
     throw new Error('index.html still imports from esm.sh');
+  if (/<link[^>]*fonts\.(googleapis|gstatic)\.com/.test(html))
+    throw new Error('index.html still links Google Fonts');
+  if (!/@font-face/.test(html))
+    throw new Error('no @font-face rules were inlined -- the app would fall back to system fonts');
+  if (html.includes('QRCode.toDataURL'))
+    throw new Error('the share sheet still uses the eagerly-imported QRCode');
+  const fontDir = join(root, 'vendor/fonts');
+  if (existsSync(fontDir)) {
+    const n = readdirSync(fontDir).filter((f) => f.endsWith('.woff2')).length;
+    if (!n) throw new Error('vendor/fonts holds no woff2 files');
+    console.log(`fonts: ${n} woff2 files vendored`);
+  }
   // The inline module must still parse once its imports are stripped.
   const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)[1];
   new Function(script.replace(/^\s*import[\s\S]*?;\s*$/gm, ''));
@@ -118,7 +189,8 @@ function verify() {
 if (CHECK) { verify(); process.exit(0); }
 
 bundle();
-write('index.html', rewriteIndex(read('index.html')));
-write('sw.js', rewriteSw(read('sw.js')));
+const fonts = await vendorFonts(read('index.html'));
+write('index.html', rewriteIndex(read('index.html'), fonts));
+write('sw.js', rewriteSw(read('sw.js'), fonts ? fonts.files : []));
 verify();
 console.log('done -- review the diff before merging');
