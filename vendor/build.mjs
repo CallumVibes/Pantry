@@ -75,11 +75,17 @@ function bundle() {
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
   + '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';   // asks for woff2
 
-async function vendorFonts(html) {
-  const link = html.match(/<link href="(https:\/\/fonts\.googleapis\.com\/css2\?[^"]+)" rel="stylesheet"\s*\/?>/);
-  if (!link) { console.log('no Google Fonts link found; leaving fonts alone'); return null; }
-  console.log('fetching', link[1].slice(0, 70) + '...');
-  const res = await fetch(link[1], { headers: { 'User-Agent': UA } });
+// The request the app used to make at runtime. Kept here, next to DEPS,
+// because once the fonts are vendored the <link> is gone from index.html and
+// a re-run has nothing left to read -- which is exactly how the first re-run
+// precached nothing. Change the families or weights here and re-run.
+const FONTS_CSS_URL = 'https://fonts.googleapis.com/css2'
+  + '?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,500;12..96,600;12..96,700'
+  + '&family=Space+Mono:wght@400;700&display=swap';
+
+async function vendorFonts() {
+  console.log('fetching', FONTS_CSS_URL.slice(0, 72) + '...');
+  const res = await fetch(FONTS_CSS_URL, { headers: { 'User-Agent': UA } });
   if (!res.ok) throw new Error(`Google Fonts returned ${res.status}`);
   let css = await res.text();
   if (!css.includes('woff2')) throw new Error('got no woff2 back -- check the User-Agent');
@@ -204,7 +210,7 @@ function verify() {
 if (CHECK) { verify(); process.exit(0); }
 
 bundle();
-const fonts = await vendorFonts(read('index.html'));
+const fonts = await vendorFonts();
 write('index.html', rewriteIndex(read('index.html'), fonts));
 write('sw.js', rewriteSw(read('sw.js'), fonts ? fonts.files : []));
 verify();
