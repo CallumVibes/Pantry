@@ -18,7 +18,7 @@
  * Bump CACHE_VERSION to force clients onto a new app shell.
  */
 
-const CACHE_VERSION = 'v37';
+const CACHE_VERSION = 'v38';
 const SHELL = `shell-${CACHE_VERSION}`;
 
 // Resolve relative to the SW's own scope so this works under a subpath
@@ -27,6 +27,12 @@ const SHELL_ASSETS = [
   './vendor/deps.js',
   './vendor/jsqr.js',
   './vendor/qrcode.js',
+  './vendor/fonts/bricolagegrotesque-v10-3y9K6as8bTXq_nANBjzKo3IeZx8z6up5BeSl9D4dj_x9PpZBMlGGInHEVA.woff2',
+  './vendor/fonts/bricolagegrotesque-v10-3y9K6as8bTXq_nANBjzKo3IeZx8z6up5BeSl9D4dj_x9PpZBMlGIInE.woff2',
+  './vendor/fonts/spacemono-v17-i7dPIFZifjKcF5UAWdDRYE98RWq7.woff2',
+  './vendor/fonts/spacemono-v17-i7dPIFZifjKcF5UAWdDRYEF8RQ.woff2',
+  './vendor/fonts/spacemono-v17-i7dMIFZifjKcF5UAWdDRaPpZUFuaHjyV.woff2',
+  './vendor/fonts/spacemono-v17-i7dMIFZifjKcF5UAWdDRaPpZUFWaHg.woff2',
   './',
   './index.html',
   './manifest.webmanifest',
