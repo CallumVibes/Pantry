@@ -6,7 +6,9 @@
  *
  * Caching strategy:
  *  - navigations        → network-first, fall back to cached index.html
- *  - CDN modules & fonts → cache-first (esm.sh/fonts URLs are versioned and
+ *  - everything is same-origin now: the dependencies are bundled into
+ *    vendor/ and the fonts are self-hosted, so there is no third-party
+ *    branch left. Static assets → cache-first (versioned and
  *                          immutable, so this is safe and gives instant offline)
  *  - same-origin assets  → cache-first with network fallback
  *
@@ -18,7 +20,6 @@
 
 const CACHE_VERSION = 'v37';
 const SHELL = `shell-${CACHE_VERSION}`;
-const RUNTIME = `runtime-${CACHE_VERSION}`;
 
 // Resolve relative to the SW's own scope so this works under a subpath
 // (e.g. GitHub Pages: /repo/).
@@ -50,7 +51,7 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
-      const keep = new Set([SHELL, RUNTIME]);
+      const keep = new Set([SHELL]);
       for (const key of await caches.keys()) {
         if (!keep.has(key)) await caches.delete(key);
       }
@@ -60,14 +61,6 @@ self.addEventListener('activate', (event) => {
 });
 
 const scopeUrl = () => self.registration.scope;
-
-function isCdn(url) {
-  return (
-    url.hostname === 'esm.sh' ||
-    url.hostname === 'fonts.googleapis.com' ||
-    url.hostname === 'fonts.gstatic.com'
-  );
-}
 
 self.addEventListener('fetch', (event) => {
   const req = event.request;
@@ -96,11 +89,6 @@ self.addEventListener('fetch', (event) => {
   }
 
   // Versioned, immutable third-party assets → cache-first.
-  if (isCdn(url)) {
-    event.respondWith(cacheFirst(req, RUNTIME));
-    return;
-  }
-
   // Same-origin static assets (icons, etc.) → cache-first.
   if (url.origin === self.location.origin) {
     event.respondWith(cacheFirst(req, SHELL));
