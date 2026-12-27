@@ -34,3 +34,6 @@ jobs:
 
       - name: Browser storage and service worker tests
         run: node tests/browser-storage.mjs
+
+      - name: Browser offline tests
+        run: node tests/browser-offline.mjs

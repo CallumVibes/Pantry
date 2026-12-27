@@ -5,7 +5,8 @@
  * the UI works against IndexedDB and reconnects when you're back online.
  *
  * Caching strategy:
- *  - navigations        → network-first, fall back to cached index.html
+ *  - navigations        → network-first, fall back to cached index.html if
+ *                          the network fails or takes over NAV_TIMEOUT_MS
  *  - everything is same-origin now: the dependencies are bundled into
  *    vendor/ and the fonts are self-hosted, so there is no third-party
  *    branch left. Static assets → cache-first (versioned and
@@ -18,13 +19,23 @@
  * Bump CACHE_VERSION to force clients onto a new app shell.
  */
 
-const CACHE_VERSION = 'v38';
+const CACHE_VERSION = 'v39';
 const SHELL = `shell-${CACHE_VERSION}`;
+
+// Shop wifi and one bar of signal don't fail, they hang, and iOS waits about a
+// minute before giving up. Past this, open the copy we already have.
+const NAV_TIMEOUT_MS = 3000;
 
 // Resolve relative to the SW's own scope so this works under a subpath
 // (e.g. GitHub Pages: /repo/).
+const toUrl = (p) => new URL(p, self.registration.scope).toString();
+
+// The app cannot open offline without these, so the install fails if either
+// does. The browser then keeps the previous worker and its complete cache, and
+// tries again later.
+const REQUIRED_ASSETS = ['./index.html', './vendor/deps.js'].map(toUrl);
+
 const SHELL_ASSETS = [
-  './vendor/deps.js',
   './vendor/jsqr.js',
   './vendor/qrcode.js',
   './vendor/fonts/bricolagegrotesque-v10-3y9K6as8bTXq_nANBjzKo3IeZx8z6up5BeSl9D4dj_x9PpZBMlGGInHEVA.woff2',
@@ -33,22 +44,23 @@ const SHELL_ASSETS = [
   './vendor/fonts/spacemono-v17-i7dPIFZifjKcF5UAWdDRYEF8RQ.woff2',
   './vendor/fonts/spacemono-v17-i7dMIFZifjKcF5UAWdDRaPpZUFuaHjyV.woff2',
   './vendor/fonts/spacemono-v17-i7dMIFZifjKcF5UAWdDRaPpZUFWaHg.woff2',
-  './',
-  './index.html',
   './manifest.webmanifest',
   './icon-192.png',
   './icon-512.png',
   './icon-192-maskable.png',
   './icon-512-maskable.png',
   './apple-touch-icon.png',
-].map((p) => new URL(p, self.registration.scope).toString());
+].map(toUrl);
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     (async () => {
       const cache = await caches.open(SHELL);
+      // 'reload' skips the HTTP cache, which could hand us the previous release.
+      const add = (u) => cache.add(new Request(u, { cache: 'reload' }));
+      await Promise.all(REQUIRED_ASSETS.map(add));
       // Best-effort: a missing optional asset shouldn't abort the install.
-      await Promise.allSettled(SHELL_ASSETS.map((u) => cache.add(u)));
+      await Promise.allSettled(SHELL_ASSETS.map(add));
       await self.skipWaiting();
     })(),
   );
@@ -66,8 +78,6 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-const scopeUrl = () => self.registration.scope;
-
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
@@ -77,20 +87,7 @@ self.addEventListener('fetch', (event) => {
   // App navigations (including the Share Target GET, whose query string the
   // page reads from location.search) → network-first, cached shell fallback.
   if (req.mode === 'navigate') {
-    event.respondWith(
-      (async () => {
-        try {
-          return await fetch(req);
-        } catch {
-          const cache = await caches.open(SHELL);
-          return (
-            (await cache.match(new URL('./index.html', scopeUrl()).toString())) ||
-            (await cache.match(new URL('./', scopeUrl()).toString())) ||
-            Response.error()
-          );
-        }
-      })(),
-    );
+    event.respondWith(openApp(req));
     return;
   }
 
@@ -100,6 +97,17 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(cacheFirst(req, SHELL));
   }
 });
+
+async function openApp(req) {
+  const cache = await caches.open(SHELL);
+  const cached = await cache.match(toUrl('./index.html'));
+  const network = fetch(req);
+  if (!cached) return network;            // nothing to fall back to, so wait
+  let timer;
+  const timeout = new Promise((r) => { timer = setTimeout(() => r(cached), NAV_TIMEOUT_MS); });
+  try { return await Promise.race([network.catch(() => cached), timeout]); }
+  finally { clearTimeout(timer); }
+}
 
 async function cacheFirst(req, cacheName) {
   const cache = await caches.open(cacheName);
