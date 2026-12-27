@@ -6,7 +6,8 @@
  *
  * Caching strategy:
  *  - navigations        → network-first, fall back to cached index.html if
- *                          the network fails or takes over NAV_TIMEOUT_MS
+ *                          the network fails, answers 5xx, or takes over
+ *                          NAV_TIMEOUT_MS
  *  - everything is same-origin now: the dependencies are bundled into
  *    vendor/ and the fonts are self-hosted, so there is no third-party
  *    branch left. Static assets → cache-first (versioned and
@@ -103,9 +104,11 @@ async function openApp(req) {
   const cached = await cache.match(toUrl('./index.html'));
   const network = fetch(req);
   if (!cached) return network;            // nothing to fall back to, so wait
+  // A server error page is no more use than no answer at all.
+  const usable = network.then((res) => (res.status >= 500 ? cached : res), () => cached);
   let timer;
   const timeout = new Promise((r) => { timer = setTimeout(() => r(cached), NAV_TIMEOUT_MS); });
-  try { return await Promise.race([network.catch(() => cached), timeout]); }
+  try { return await Promise.race([usable, timeout]); }
   finally { clearTimeout(timer); }
 }
 

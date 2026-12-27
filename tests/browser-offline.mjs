@@ -80,6 +80,7 @@ await check('a half-downloaded update leaves the working version alone', async (
   mode = 'partial'; swSuffix = '-next';
   await pg.evaluate(async () => { const r = await navigator.serviceWorker.getRegistration(); await r.update().catch(() => {}); });
   await pg.waitForTimeout(1500);
+  await reopen(pg);                 // the server is still answering 503
   await ctx.setOffline(true);
   await reopen(pg);
 });
