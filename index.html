@@ -427,8 +427,8 @@
     if (window.__booted) return;
     document.getElementById('app').innerHTML =
       '<div style="max-width:30rem;margin:18vh auto;padding:0 1.6rem;font-family:system-ui,sans-serif;color:#232219;text-align:center">' +
-      '<h2 style="font-size:1.25rem;margin:0 0 .6rem">Open this in a browser, over HTTPS</h2>' +
-      '<p style="color:#6d6b5f;line-height:1.55">This didn’t load — it was probably opened from a file preview or without a connection. Host it over HTTPS and open the URL in your browser.</p></div>';
+      '<h2 style="font-size:1.25rem;margin:0 0 .6rem">Pantry couldn’t load</h2>' +
+      '<p style="color:#6d6b5f;line-height:1.55">It needs a connection the first time it opens on this phone. Get online, then close Pantry and open it again. After that it works offline.</p></div>';
   }, 8000);
 </script>
 <script>
@@ -724,15 +724,28 @@ function db() {
   _db = new Promise((res, rej) => {
     const r = indexedDB.open(DBN, 1);
     r.onupgradeneeded = () => { r.result.createObjectStore('lists'); r.result.createObjectStore('meta'); };
-    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+    r.onsuccess = () => { r.result.onclose = () => { _db = null; }; res(r.result); };
+    r.onerror = () => rej(r.error);
   });
   return _db;
 }
+// iOS drops the connection of an installed app while it is in the background,
+// and every later use of the old handle throws. Holding on to it meant edits
+// were silently never written again until a full restart -- invisible online,
+// where the relays have them, and lost offline. So reopen and try once more.
+//
+// A write is done when its transaction completes, not when the request does:
+// before that, closing the app can still discard it.
 async function idb(store, mode, fn) {
-  try { const d = await db(); return await new Promise((res, rej) => {
-    const rq = fn(d.transaction(store, mode).objectStore(store));
-    rq.onsuccess = () => res(rq.result); rq.onerror = () => rej(rq.error);
-  }); } catch (e) { console.warn('[idb]', e); return undefined; }
+  for (let attempt = 0; ; attempt++) {
+    try { const d = await db(); return await new Promise((res, rej) => {
+      const tx = d.transaction(store, mode); const rq = fn(tx.objectStore(store));
+      tx.oncomplete = () => res(rq.result); tx.onerror = tx.onabort = () => rej(tx.error || rq.error);
+    }); } catch (e) {
+      _db = null;
+      if (attempt) { console.warn('[idb]', e); return undefined; }
+    }
+  }
 }
 const getMeta = (k) => idb('meta', 'readonly', (s) => s.get(k));
 const setMeta = (k, v) => idb('meta', 'readwrite', (s) => s.put(v, k));
