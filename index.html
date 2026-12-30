@@ -416,6 +416,10 @@
   .sheet .err { color:var(--alert); line-height:1.55; margin:.4rem 0 0; }
   .share-actions { display:flex; flex-direction:column; gap:.6rem; }
   .share-actions .primary, .share-actions .ghost { height:50px; }
+  .share-text { margin-top:1.3rem; padding-top:1.1rem; border-top:2px solid var(--card-edge); }
+  .share-text h3 { font-size:1rem; margin:0; }
+  .share-text .note { margin:.2rem 0 .8rem; }
+  .share-text .ghost { width:100%; height:50px; }
 </style>
 </head>
 <body>
@@ -866,6 +870,17 @@ const isUrgent = (i) => (i.prio && i.prio.v) === 'red';
 function itemRank(i) { const explicit = (i.cat && i.cat.v) || '';
   const c = CATEGORY_RANK.has(explicit) ? explicit : categoryOf(i.name && i.name.v);
   const r = CATEGORY_RANK.get(c); return r === undefined ? UNCATEGORISED_RANK : r; }
+// The list as a plain message, for someone who doesn't use Pantry. Only what
+// is still to buy, in the order on screen. It must never carry the link: that
+// is the key to the whole list, and it can't be taken back.
+function listAsText(items) {
+  const tidy = (v) => String(v || '').replace(/\s+/g, ' ').trim();
+  const lines = items.filter((i) => !i.checked.v).map((i) => {
+    const name = tidy(i.name.v); const qty = tidy(i.qty.v);
+    return '- ' + name + (!qty ? '' : /^\d+$/.test(qty) ? ` x${qty}` : ` (${qty})`);
+  });
+  return lines.length ? ['Shopping list', ...lines].join('\n') : '';
+}
 function visibleItems(s) { return Object.values(s.items).filter((i) => !i.deleted.v).sort((a, b) => {
   if (a.checked.v !== b.checked.v) return a.checked.v ? 1 : -1;
   const u = (b.checked.v ? 0 : (isUrgent(b) ? 1 : 0)) - (a.checked.v ? 0 : (isUrgent(a) ? 1 : 0));
@@ -1289,6 +1304,12 @@ const actions = {
   getShareUrl: () => location.origin + location.pathname + '#k=' + identity.nsec,
   openShare: () => store.set({ shareOpen: true, showSave: false }),
   closeShare: () => store.set({ shareOpen: false }),
+  // Deliberately not markActiveSaved: this copy has no link in it, so it is
+  // no backup and the blue dot has to stay.
+  copyListText: async () => {
+    try { await navigator.clipboard.writeText(listAsText(store.get().items)); showToast('List copied — paste it into a message'); }
+    catch { showToast('Couldn’t copy the list'); }
+  },
   openScan: () => store.set({ scanOpen: true }),
   closeScan: () => store.set({ scanOpen: false }),
   copyLink: async () => {
@@ -1426,6 +1447,7 @@ function ShareButton({ className, label }) {
 
 function ShareSheet() {
   const [url] = useState(actions.getShareUrl());
+  const hasItems = useStore().items.some((i) => !i.checked.v);
   const [qr, setQr] = useState('');
   useEffect(() => {
     // Loaded here rather than at startup: the generator is about a fifth of
@@ -1453,6 +1475,11 @@ function ShareSheet() {
         <button class="ghost" onClick=${actions.emailLink}>Email myself the link (backup)</button>
         ${hasNative && html`<button class="ghost" onClick=${actions.nativeShare}>Share…</button>`}
       </div>
+      ${hasItems && html`<div class="share-text">
+        <h3>For someone without Pantry</h3>
+        <p class="note">Copy what’s left to buy and paste it into a message. They only get the words, not the link, so they can’t change your list.</p>
+        <button class="ghost" onClick=${actions.copyListText}>Copy as text</button>
+      </div>`}
     </div>
   </div>`;
 }
@@ -1505,7 +1532,7 @@ function Help() {
         <li><b>Rename.</b> Tap an item’s name to edit it.</li>
         <li><b>Mark urgent.</b> Press and <b>hold</b> an item’s name — it gets a red dot and jumps to the top.</li>
         <li><b>Undo.</b> Removing an item or clearing “Got it” shows an Undo button for a few seconds.</li>
-        <li><b>Share.</b> Tap Share to send the list to whoever you share with. Whoever opens the link joins the same list.</li>
+        <li><b>Share.</b> Tap Share to send the list to whoever you share with. Whoever opens the link joins the same list. If they don’t use Pantry, tap <b>Copy as text</b> there and paste it into a message.</li>
         <li><b>Back up.</b> A blue dot means you haven’t saved this list’s link yet. Open Share and copy or email the link to yourself — if this phone ever forgets the list, that link gets you back in. And if someone else already has the list, they can just share it with you again.</li>
         <li><b>More lists.</b> Tap the list name at the top to switch between lists, rename them, or add a new one.</li>
       </ul>
