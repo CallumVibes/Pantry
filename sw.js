@@ -20,7 +20,7 @@
  * Bump CACHE_VERSION to force clients onto a new app shell.
  */
 
-const CACHE_VERSION = 'v39';
+const CACHE_VERSION = 'v40';
 const SHELL = `shell-${CACHE_VERSION}`;
 
 // Shop wifi and one bar of signal don't fail, they hang, and iOS waits about a
